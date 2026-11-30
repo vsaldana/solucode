@@ -43,4 +43,7 @@ echo "aviso de carpeta personal aplicado con parches/carpeta-personal.patch"
 git apply --check "$raiz/parches/actualizacion-obligatoria.patch"
 git apply "$raiz/parches/actualizacion-obligatoria.patch"
 echo "actualización obligatoria aplicada con parches/actualizacion-obligatoria.patch"
+git apply --check "$raiz/parches/saludo.patch"
+git apply "$raiz/parches/saludo.patch"
+echo "saludo aplicado con parches/saludo.patch"
 git --no-pager diff --stat

@@ -5,13 +5,14 @@ SOLUCODE es OpenCode (licencia MIT, [anomalyco/opencode](https://github.com/anom
 Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y las variables `OPENCODE_*`. Los cambios están en `parches/`:
 
 - el logo lleva un sigma blanco sobre un círculo turquesa antes de SOLUCODE, con «basado en OpenCode» debajo; se adapta al ancho de la terminal y también aparece al cerrar;
-- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.7 (basado en OpenCode 2.4.2)`;
+- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.8 (basado en OpenCode 2.4.2)`;
 - el título de la ventana dice SOLUCODE;
 - mientras la terminal está abierta, descarga en segundo plano las versiones nuevas aprobadas por el router, sin opción de desactivarlo; quedan instaladas para la próxima apertura. `solucode upgrade` permite comprobar e instalar manualmente esa misma versión aprobada.
 - al terminar una respuesta, puede sugerir el próximo mensaje; Tab o flecha derecha lo copia al editor, donde se puede modificar antes de enviarlo con Enter. Escribir descarta la sugerencia.
 - los modelos del router no ofrecen selector ni comandos de esfuerzo; ese ajuste se administra en `router.conversus.digital`.
 - durante una ejecución se ve la herramienta actual, avances parciales y el tiempo transcurrido junto al indicador inferior izquierdo, incluso con las animaciones desactivadas.
 - si la carpeta de trabajo es la carpeta personal, un aviso sobre el cuadro de escritura pide cambiarse a la carpeta del proyecto.
+- al abrirse, bajo el logo, saluda con el primer nombre de la persona y una frase de la hora o del calendario de Chile que arma el router.
 
 ## Aviso de carpeta personal
 
@@ -26,6 +27,19 @@ el color de advertencia, en el inicio y dentro de una sesión. Pide escribir `/c
 cerrar SOLUCODE y abrirlo desde esa carpeta. Si la carpeta personal tiene `.git`, el aviso dice también que la
 respuesta se puede quedar esperando. Una subcarpeta de la carpeta personal no lleva aviso, porque la copia abarca
 solo la carpeta de trabajo. El aviso no cambia el funcionamiento ni la copia.
+
+## Saludo al abrir
+
+Desde `.8`, la pantalla de inicio muestra bajo el logo un saludo con el primer nombre de la persona, como
+"Buenas tardes, Víctor. Que la sobremesa no se note en el código." Lo arma el router en `GET /api/v1/saludo`, con
+la llave de `ROUTER_LLAVE`, según la hora, el día, los feriados de Chile y si la persona vuelve después de 7 días o
+más sin consultar. Las frases viven en el router (`apps/router/saludo.go` de conversusgo): cambiarlas no pide una
+versión nueva de SOLUCODE.
+
+SOLUCODE pide el saludo una vez por apertura y espera a lo más 2 segundos. Sin llave, sin red, con un router que no
+tenga la ruta o que tarde más, saluda por la hora del equipo sin nombre ("Buenos días", "Buenas tardes" o "Buenas
+noches"). El cuadro para escribir no espera el saludo, y su línea queda reservada desde el principio para que nada
+salte. `SOLUCODE_ROUTER_URL` cambia la dirección del router, para las pruebas.
 
 ## Actividad durante la ejecución
 
@@ -73,7 +87,8 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - Aplica `parches/sigma.patch`, con el emblema de marca para la terminal. Su paleta fija pertenece al dibujo; el nombre y la leyenda conservan los colores del tema.
 - Aplica `parches/actividad.patch`, con las vistas parciales de herramientas, su estado actual y el contador de ejecución.
 - Aplica `parches/carpeta-personal.patch`, con el aviso cuando la carpeta de trabajo es la carpeta personal.
-- Finalmente aplica `parches/actualizacion-obligatoria.patch`, que hace obligatoria la actualización aprobada por el router.
+- Aplica `parches/actualizacion-obligatoria.patch`, que hace obligatoria la actualización aprobada por el router.
+- Finalmente aplica `parches/saludo.patch`, con el saludo de la pantalla de inicio.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
