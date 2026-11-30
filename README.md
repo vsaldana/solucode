@@ -5,9 +5,9 @@ SOLUCODE es OpenCode (licencia MIT, [anomalyco/opencode](https://github.com/anom
 Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y las variables `OPENCODE_*`. Los cambios están en `parches/`:
 
 - el logo lleva un sigma blanco sobre un círculo turquesa antes de SOLUCODE, con «basado en OpenCode» debajo; se adapta al ancho de la terminal y también aparece al cerrar;
-- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.6 (basado en OpenCode 2.4.2)`;
+- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.7 (basado en OpenCode 2.4.2)`;
 - el título de la ventana dice SOLUCODE;
-- mientras la terminal está abierta, descarga en segundo plano las versiones nuevas aprobadas por el router; quedan instaladas para la próxima apertura. `solucode upgrade` permite comprobar e instalar manualmente esa misma versión aprobada.
+- mientras la terminal está abierta, descarga en segundo plano las versiones nuevas aprobadas por el router, sin opción de desactivarlo; quedan instaladas para la próxima apertura. `solucode upgrade` permite comprobar e instalar manualmente esa misma versión aprobada.
 - al terminar una respuesta, puede sugerir el próximo mensaje; Tab o flecha derecha lo copia al editor, donde se puede modificar antes de enviarlo con Enter. Escribir descarta la sugerencia.
 - los modelos del router no ofrecen selector ni comandos de esfuerzo; ese ajuste se administra en `router.conversus.digital`.
 - durante una ejecución se ve la herramienta actual, avances parciales y el tiempo transcurrido junto al indicador inferior izquierdo, incluso con las animaciones desactivadas.
@@ -72,7 +72,8 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - Aplica también `parches/autoactualizacion.patch`, con el cliente de actualizaciones y sus pruebas de Windows.
 - Aplica `parches/sigma.patch`, con el emblema de marca para la terminal. Su paleta fija pertenece al dibujo; el nombre y la leyenda conservan los colores del tema.
 - Aplica `parches/actividad.patch`, con las vistas parciales de herramientas, su estado actual y el contador de ejecución.
-- Finalmente aplica `parches/carpeta-personal.patch`, con el aviso cuando la carpeta de trabajo es la carpeta personal.
+- Aplica `parches/carpeta-personal.patch`, con el aviso cuando la carpeta de trabajo es la carpeta personal.
+- Finalmente aplica `parches/actualizacion-obligatoria.patch`, que hace obligatoria la actualización aprobada por el router.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
@@ -102,8 +103,12 @@ ni trabajos en curso. Si hay actividad o no se puede comprobar su estado, se con
 y se avisa. Los errores de red, descarga o permisos dejan la versión anterior disponible y se reintentan.
 El cierre de la TUI cancela una descarga en curso; la próxima apertura vuelve a comprobarla.
 
-La política `update` de `%ProgramData%\opencode\opencode.jsonc` prevalece sobre la del usuario;
-`auto`, `notify` y `disable` se respetan, al igual que `OPENCODE_DISABLE_AUTOUPDATE`.
+Desde `.7` la actualización es obligatoria. Ni la política `update` (`disable` o `notify`, en la
+configuración del usuario o en `%ProgramData%\opencode\opencode.jsonc`) ni `OPENCODE_DISABLE_AUTOUPDATE`
+la apagan o la dejan en aviso. Hasta `.6` sí lo hacían, y el instalador anterior al 27-11-2026 dejaba
+`OPENCODE_DISABLE_AUTOUPDATE` en el usuario. Una terminal abierta antes de reinstalar conserva esa variable.
+La comprobación corre solo con la TUI abierta y solo en el ejecutable instalado: una copia en otra carpeta,
+o un uso sin TUI, no se actualiza sola.
 Para pasar desde `.2` o anteriores hay que ejecutar el instalador de producción una vez, porque esas
 versiones deshabilitaban la autoactualización. El router publica una versión solamente después de aprobar
 su release y hash. Las respuestas antiguas del manifiesto nunca provocan un downgrade.
