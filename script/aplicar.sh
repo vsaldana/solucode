@@ -37,4 +37,7 @@ echo "sigma aplicado con parches/sigma.patch"
 git apply --check "$raiz/parches/actividad.patch"
 git apply "$raiz/parches/actividad.patch"
 echo "actividad visible aplicada con parches/actividad.patch"
+git apply --check "$raiz/parches/carpeta-personal.patch"
+git apply "$raiz/parches/carpeta-personal.patch"
+echo "aviso de carpeta personal aplicado con parches/carpeta-personal.patch"
 git --no-pager diff --stat

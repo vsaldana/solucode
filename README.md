@@ -5,12 +5,27 @@ SOLUCODE es OpenCode (licencia MIT, [anomalyco/opencode](https://github.com/anom
 Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y las variables `OPENCODE_*`. Los cambios están en `parches/`:
 
 - el logo lleva un sigma blanco sobre un círculo turquesa antes de SOLUCODE, con «basado en OpenCode» debajo; se adapta al ancho de la terminal y también aparece al cerrar;
-- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.5 (basado en OpenCode 2.4.2)`;
+- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.6 (basado en OpenCode 2.4.2)`;
 - el título de la ventana dice SOLUCODE;
 - mientras la terminal está abierta, descarga en segundo plano las versiones nuevas aprobadas por el router; quedan instaladas para la próxima apertura. `solucode upgrade` permite comprobar e instalar manualmente esa misma versión aprobada.
 - al terminar una respuesta, puede sugerir el próximo mensaje; Tab o flecha derecha lo copia al editor, donde se puede modificar antes de enviarlo con Enter. Escribir descarta la sugerencia.
 - los modelos del router no ofrecen selector ni comandos de esfuerzo; ese ajuste se administra en `router.conversus.digital`.
 - durante una ejecución se ve la herramienta actual, avances parciales y el tiempo transcurrido junto al indicador inferior izquierdo, incluso con las animaciones desactivadas.
+- si la carpeta de trabajo es la carpeta personal, un aviso sobre el cuadro de escritura pide cambiarse a la carpeta del proyecto.
+
+## Aviso de carpeta personal
+
+El 30-11-2026 un desarrollador abrió SOLUCODE en `C:\Users\<usuario>`, que era un repositorio git. El router
+respondió cada mensaje en menos de dos segundos, pero la pantalla quedó en "Esperando respuesta". Antes de mostrar
+la primera parte de una respuesta, OpenCode espera la copia de la carpeta de trabajo que usa para deshacer cambios
+(`packages/core/src/session/runner/step.ts`). Con la carpeta personal como repositorio, esa copia es el perfil
+entero y no termina.
+
+Desde `.6`, cuando la carpeta de trabajo es la carpeta personal, sobre el cuadro de escritura aparece un aviso en
+el color de advertencia, en el inicio y dentro de una sesión. Pide escribir `/cd` con la carpeta del proyecto, o
+cerrar SOLUCODE y abrirlo desde esa carpeta. Si la carpeta personal tiene `.git`, el aviso dice también que la
+respuesta se puede quedar esperando. Una subcarpeta de la carpeta personal no lleva aviso, porque la copia abarca
+solo la carpeta de trabajo. El aviso no cambia el funcionamiento ni la copia.
 
 ## Actividad durante la ejecución
 
@@ -56,7 +71,8 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - Después aplica obligatoriamente `parches/sugerencias.patch`; si no calza, falla y hay que adaptarlo. Usa una carpeta nueva: el guion no borra destinos existentes.
 - Aplica también `parches/autoactualizacion.patch`, con el cliente de actualizaciones y sus pruebas de Windows.
 - Aplica `parches/sigma.patch`, con el emblema de marca para la terminal. Su paleta fija pertenece al dibujo; el nombre y la leyenda conservan los colores del tema.
-- Finalmente aplica `parches/actividad.patch`, con las vistas parciales de herramientas, su estado actual y el contador de ejecución.
+- Aplica `parches/actividad.patch`, con las vistas parciales de herramientas, su estado actual y el contador de ejecución.
+- Finalmente aplica `parches/carpeta-personal.patch`, con el aviso cuando la carpeta de trabajo es la carpeta personal.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
