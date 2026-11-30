@@ -1,0 +1,214 @@
+diff --git a/packages/cli/src/services/solucode-updater.ts b/packages/cli/src/services/solucode-updater.ts
+index e6662d9..f0be4bf 100644
+--- a/packages/cli/src/services/solucode-updater.ts
++++ b/packages/cli/src/services/solucode-updater.ts
+@@ -1,7 +1,7 @@
+ export * as SolucodeUpdater from "./solucode-updater"
+ 
+ import { EffectFlock } from "@opencode/util/effect-flock"
+-import { Effect, FileSystem, Option, Ref, Schema } from "effect"
++import { Data, Effect, FileSystem, Option, PlatformError, Ref, Schedule, Schema } from "effect"
+ import { createHash, randomBytes } from "node:crypto"
+ import path from "node:path"
+ import { OPENCODE_LOCAL, OPENCODE_VERSION } from "../version"
+@@ -125,7 +125,19 @@ export const create = (
+             yield* Ref.set(current, previous)
+             return
+           }
+-          const stage = yield* fs.makeTempDirectoryScoped({ directory, prefix: ".solucode-update-" })
++          // Un intento anterior pudo dejar su carpeta de trabajo si Windows no la dejó borrar. Bajo el candado de
++          // instalación ninguna otra está en uso.
++          const names = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed((): string[] => []))
++          yield* Effect.forEach(
++            names.filter((name) => name.startsWith(".solucode-update-")),
++            (name) => fs.remove(path.join(directory, name), { recursive: true }).pipe(Effect.ignore),
++          )
++          // Si Windows no deja borrarla al terminar, la barre el próximo intento: limpiar nunca hace fallar la
++          // actualización ni tapa su error.
++          const stage = yield* Effect.acquireRelease(
++            fs.makeTempDirectory({ directory, prefix: ".solucode-update-" }),
++            (stage) => fs.remove(stage, { recursive: true }).pipe(Effect.ignore),
++          )
+           const bytes = yield* Effect.tryPromise({
+             try: async (signal) => {
+               const response = await request(release.url, {
+@@ -186,31 +198,59 @@ export const create = (
+ 
+ export const make = create()
+ 
++/** El ejecutable nuevo no entró en su lugar y el anterior ya volvió al suyo. */
++class Refused extends Data.TaggedError("Refused")<{ cause: PlatformError.PlatformError }> {}
++
++// Un antivirus abre el ejecutable recién bajado y recién ejecutado sin permitir moverlo, y lo suelta unos segundos
++// después. Mientras tanto Windows responde Busy (EBUSY) o, según el programa, PermissionDenied.
++const held = (cause: PlatformError.PlatformError) =>
++  process.platform === "win32" && (cause.reason._tag === "Busy" || cause.reason._tag === "PermissionDenied")
++
++/** Cuánto se espera a que lo suelte: desde 100 ms, doblando hasta 2 s entre intentos, por un minuto. */
++export const activationWait = Schedule.min([Schedule.exponential("100 millis"), Schedule.spaced("2 seconds")]).pipe(
++  Schedule.upTo({ duration: "1 minute" }),
++)
++
+ /** Keep the old image recoverable until the complete replacement occupies the canonical path. */
+-export const replace = Effect.fnUntraced(function* (candidate: string, executable: string) {
++export const replace = Effect.fnUntraced(function* (
++  candidate: string,
++  executable: string,
++  wait: Schedule.Schedule<unknown, Refused | PlatformError.PlatformError> = activationWait,
++) {
+   const fs = yield* FileSystem.FileSystem
+-  const backup = path.join(
+-    path.dirname(executable),
+-    `opencode-upgrade-${process.pid}-${randomBytes(4).toString("hex")}.exe`,
+-  )
+   // Windows can replace a plain runtime atomically, but Bun's compiled bundle keeps its file mapped.
+   // Renaming that image first is supported; never interrupt the promotion or its rollback halfway through.
+-  yield* Effect.uninterruptible(
++  // Cada intento deja todo como estaba si falla, así que la espera entre intentos sí se puede interrumpir.
++  const attempt = Effect.uninterruptible(
+     Effect.gen(function* () {
++      const backup = path.join(
++        path.dirname(executable),
++        `opencode-upgrade-${process.pid}-${randomBytes(4).toString("hex")}.exe`,
++      )
+       yield* fs.link(executable, backup)
+       const result = yield* fs.rename(candidate, executable).pipe(Effect.option)
+       if (Option.isNone(result)) {
+         yield* fs.remove(backup)
+         yield* fs.rename(executable, backup)
+-        const promoted = yield* fs.rename(candidate, executable).pipe(Effect.option)
+-        if (Option.isNone(promoted)) {
++        const refused = yield* fs.rename(candidate, executable).pipe(Effect.flip, Effect.option)
++        if (Option.isSome(refused)) {
+           yield* fs.rename(backup, executable)
+-          return yield* Effect.fail(
+-            new Error("Windows no permitió activar la actualización; se conservó la versión anterior"),
+-          )
++          return yield* Effect.fail(new Refused({ cause: refused.value }))
+         }
+       }
+       yield* fs.remove(backup).pipe(Effect.ignore)
+     }),
+   )
++  yield* attempt.pipe(
++    Effect.retry({ while: (error) => error._tag === "Refused" && held(error.cause), schedule: wait }),
++    Effect.catchTag("Refused", (error) =>
++      Effect.fail(
++        new Error(
++          "Windows no permitió activar la actualización y se conservó la versión anterior. Si se repite, cierra " +
++            "SOLUCODE y vuelve a correr: irm https://router.conversus.digital/instalar.ps1 | iex",
++          { cause: error.cause },
++        ),
++      ),
++    ),
++  )
+ })
+diff --git a/packages/cli/test/solucode-updater.test.ts b/packages/cli/test/solucode-updater.test.ts
+index 6417e24..063df21 100644
+--- a/packages/cli/test/solucode-updater.test.ts
++++ b/packages/cli/test/solucode-updater.test.ts
+@@ -3,7 +3,7 @@ import { EffectFlock } from "@opencode/util/effect-flock"
+ import { Global } from "@opencode/util/global"
+ import { LayerNode } from "@opencode/util/effect/layer-node"
+ import { expect, test } from "bun:test"
+-import { Effect, Fiber } from "effect"
++import { Effect, Fiber, Schedule } from "effect"
+ import { createHash } from "node:crypto"
+ import fs from "node:fs/promises"
+ import os from "node:os"
+@@ -107,6 +107,10 @@ test.skipIf(process.platform !== "win32")(
+     const config = path.join(root, "config")
+     await fs.mkdir(path.dirname(executable), { recursive: true })
+     await fs.mkdir(config)
++    // A previous attempt left its working folder because Windows refused to delete it.
++    const leftover = path.join(path.dirname(executable), ".solucode-update-previous")
++    await fs.mkdir(leftover)
++    await fs.writeFile(path.join(leftover, "solucode.exe"), "MZleftover")
+     for (const [version, outfile] of [
+       ["2.4.2-solucode.2", executable],
+       [approved.version, candidate],
+@@ -170,6 +174,8 @@ test.skipIf(process.platform !== "win32")(
+             expect(requests).toContain(SolucodeUpdater.manifestURL)
+             expect(requests).toContain(approved.url)
+             expect(hash(yield* Effect.promise(() => fs.readFile(executable)))).toBe(previous)
++            // The attempt swept the folder the previous one left.
++            expect(yield* Effect.promise(() => fs.readdir(path.dirname(executable)))).toEqual(["solucode.exe"])
+             mode = "hold"
+             const downloading = yield* Effect.forkScoped(updater.run())
+             yield* Effect.promise(() => started.promise)
+@@ -249,6 +255,75 @@ test("restores the old executable when replacement cannot be activated", async (
+   }
+ })
+ 
++// Un antivirus abre el ejecutable recién bajado y recién ejecutado sin permitir moverlo ni borrarlo, y lo suelta
++// unos segundos después. Mientras lo tiene, Windows responde EBUSY. Así falló el 30-11-2026 la actualización de un
++// desarrollador de la .3 a la .7. PowerShell abre el archivo con FileShare.Read, que es lo mismo que hace el antivirus.
++async function hold(file: string, milliseconds: number) {
++  const child = Bun.spawn(
++    [
++      "powershell.exe",
++      "-NoProfile",
++      "-NonInteractive",
++      "-Command",
++      `$f = [IO.File]::Open($env:SOLUCODE_HELD, 'Open', 'Read', 'Read'); 'held'; Start-Sleep -Milliseconds ${milliseconds}; $f.Close()`,
++    ],
++    { env: { ...process.env, SOLUCODE_HELD: file }, stdout: "pipe", stderr: "pipe", windowsHide: true },
++  )
++  const reader = child.stdout.getReader()
++  const first = await reader.read()
++  reader.releaseLock()
++  if (first.done || !new TextDecoder().decode(first.value).includes("held"))
++    throw new Error(await new Response(child.stderr).text())
++  return child
++}
++
++test.skipIf(process.platform !== "win32")(
++  "waits while another program briefly holds the new executable and then activates it",
++  async () => {
++    const root = await fs.mkdtemp(path.join(os.tmpdir(), "solucode-held-update-"))
++    const executable = path.join(root, "solucode.exe")
++    const candidate = path.join(root, "candidate.exe")
++    await fs.writeFile(executable, "original")
++    await fs.writeFile(candidate, "updated")
++    const scanner = await hold(candidate, 1_500)
++    try {
++      // The hold is real: while it lasts Windows refuses to move the new executable.
++      await expect(fs.rename(candidate, path.join(root, "probe.exe"))).rejects.toMatchObject({ code: "EBUSY" })
++      await Effect.runPromise(SolucodeUpdater.replace(candidate, executable).pipe(Effect.provide(NodeFileSystem.layer)))
++      expect(await fs.readFile(executable, "utf8")).toBe("updated")
++      expect(await fs.readdir(root)).toEqual(["solucode.exe"])
++    } finally {
++      await scanner.exited
++      await fs.rm(root, { recursive: true, force: true })
++    }
++  },
++)
++
++test.skipIf(process.platform !== "win32")(
++  "keeps the old executable when the new one stays held longer than the wait",
++  async () => {
++    const root = await fs.mkdtemp(path.join(os.tmpdir(), "solucode-held-failure-"))
++    const executable = path.join(root, "solucode.exe")
++    const candidate = path.join(root, "candidate.exe")
++    await fs.writeFile(executable, "original")
++    await fs.writeFile(candidate, "updated")
++    const scanner = await hold(candidate, 5_000)
++    try {
++      await expect(
++        Effect.runPromise(
++          SolucodeUpdater.replace(candidate, executable, Schedule.recurs(2)).pipe(Effect.provide(NodeFileSystem.layer)),
++        ),
++      ).rejects.toThrow("Windows no permitió activar la actualización")
++      expect(await fs.readFile(executable, "utf8")).toBe("original")
++      expect((await fs.readdir(root)).sort()).toEqual(["candidate.exe", "solucode.exe"])
++    } finally {
++      scanner.kill()
++      await scanner.exited
++      await fs.rm(root, { recursive: true, force: true })
++    }
++  },
++)
++
+ test.skipIf(process.platform !== "win32")(
+   "replaces a real running Windows executable while its original process keeps answering",
+   async () => {
