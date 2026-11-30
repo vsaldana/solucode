@@ -1,0 +1,140 @@
+diff --git a/packages/cli/src/services/solucode-updater.ts b/packages/cli/src/services/solucode-updater.ts
+index e07755b..e6662d9 100644
+--- a/packages/cli/src/services/solucode-updater.ts
++++ b/packages/cli/src/services/solucode-updater.ts
+@@ -1,6 +1,5 @@
+ export * as SolucodeUpdater from "./solucode-updater"
+ 
+-import { Global } from "@opencode/util/global"
+ import { EffectFlock } from "@opencode/util/effect-flock"
+ import { Effect, FileSystem, Option, Ref, Schema } from "effect"
+ import { createHash, randomBytes } from "node:crypto"
+@@ -8,7 +7,7 @@ import path from "node:path"
+ import { OPENCODE_LOCAL, OPENCODE_VERSION } from "../version"
+ import { RetainedImage } from "./retained-image"
+ import { executableFromZip } from "./solucode-archive"
+-import { decodePolicy, type CheckResult, type Interface, type RunResult } from "./updater"
++import { type CheckResult, type Interface, type RunResult } from "./updater"
+ 
+ export const manifestURL = "https://router.conversus.digital/solucode/actualizacion.json"
+ const releaseRoot = "https://github.com/vsaldana/solucode/releases/download/"
+@@ -79,13 +78,11 @@ export const create = (
+     version?: string
+     local?: boolean
+     localAppData?: string
+-    managedConfig?: string
+     request?: (url: string, options?: RequestInit) => Promise<Response>
+   } = {},
+ ) =>
+   Effect.gen(function* () {
+     const fs = yield* FileSystem.FileSystem
+-    const global = yield* Global.Service
+     const flock = yield* EffectFlock.Service
+     const runningVersion = input.version ?? OPENCODE_VERSION
+     const current = yield* Ref.make(runningVersion)
+@@ -113,19 +110,6 @@ export const create = (
+         },
+         catch: error,
+       })
+-    const policy = Effect.fnUntraced(function* () {
+-      const files = [
+-        ...["config.json", "opencode.json", "opencode.jsonc"].map((name) => path.join(global.config, name)),
+-        input.managedConfig ?? path.join(process.env.ProgramData ?? "C:\\ProgramData", "opencode", "opencode.jsonc"),
+-      ]
+-      const values = yield* Effect.forEach(files, (file) =>
+-        fs.readFileString(file).pipe(
+-          Effect.map(decodePolicy),
+-          Effect.orElseSucceed(() => undefined),
+-        ),
+-      )
+-      return values.findLast((value) => value !== undefined) ?? "auto"
+-    })
+     const apply = Effect.fn("solucode.updater.apply")(function* (version: string) {
+       if (!eligible) return yield* Effect.fail(new Error(unavailable))
+       yield* Effect.scoped(
+@@ -176,14 +160,13 @@ export const create = (
+       if (newer(release.version, version)) return { type: "available", version: release.version }
+       if (version !== runningVersion) return { type: "installed", version }
+     })
++    // La versión aprobada por el router es obligatoria: OPENCODE_DISABLE_AUTOUPDATE y la política `update`
++    // (disable o notify) no la apagan ni la dejan en aviso.
+     const run: Interface["run"] = (onInstall = () => {}) =>
+       Effect.gen(function* () {
+-        if (!eligible || ["1", "true"].includes((process.env.OPENCODE_DISABLE_AUTOUPDATE ?? "").toLowerCase())) return
+-        const mode = yield* policy()
+-        if (mode === "disable") return
++        if (!eligible) return
+         const result = yield* check()
+         if (!result || result.type !== "available") return result?.type === "installed" ? result : undefined
+-        if (mode === "notify") return result
+         onInstall(result.version)
+         yield* apply(result.version)
+         return { type: "installed", version: yield* Ref.get(current) } satisfies RunResult
+diff --git a/packages/cli/test/solucode-updater.test.ts b/packages/cli/test/solucode-updater.test.ts
+index 15f0300..6417e24 100644
+--- a/packages/cli/test/solucode-updater.test.ts
++++ b/packages/cli/test/solucode-updater.test.ts
+@@ -96,14 +96,14 @@ function zip(
+ const hash = (data: Uint8Array) => createHash("sha256").update(data).digest("hex")
+ 
+ test.skipIf(process.platform !== "win32")(
+-  "auto policy downloads only approved bytes, cancels safely and reports installed for the next opening",
++  "mandatory update ignores disable settings, downloads only approved bytes, cancels safely and reports installed",
+   async () => {
+     const root = await fs.mkdtemp(path.join(os.tmpdir(), "solucode-auto-flow-"))
+     const local = path.join(root, "local")
+     const executable = path.join(local, "solucode", "solucode.exe")
+     const candidate = path.join(root, "candidate.exe")
+     const script = path.join(root, "version.ts")
+-    const managed = path.join(root, "managed.jsonc")
++    const programData = path.join(root, "program-data")
+     const config = path.join(root, "config")
+     await fs.mkdir(path.dirname(executable), { recursive: true })
+     await fs.mkdir(config)
+@@ -125,8 +125,11 @@ test.skipIf(process.platform !== "win32")(
+       ["LICENSE", "MIT"],
+       ["NOTICE", "OpenCode"],
+     ])
+-    await fs.writeFile(path.join(config, "opencode.jsonc"), '{"update":"auto"}')
+-    await fs.writeFile(managed, '{"update":"disable"}')
++    // Every way OpenCode offers to turn updates off or into a notice is set; none may stop SOLUCODE's approved update.
++    await fs.writeFile(path.join(config, "opencode.jsonc"), '{"update":"disable"}')
++    await fs.writeFile(path.join(config, "config.json"), '{"autoupdate":false}')
++    await fs.mkdir(path.join(programData, "opencode"), { recursive: true })
++    await fs.writeFile(path.join(programData, "opencode", "opencode.jsonc"), '{"update":"notify"}')
+     let mode = "bad"
+     const started = Promise.withResolvers<void>()
+     const release = Promise.withResolvers<void>()
+@@ -148,28 +151,24 @@ test.skipIf(process.platform !== "win32")(
+     })
+     try {
+       await Effect.runPromise(
+-        withEnv({ OPENCODE_DISABLE_AUTOUPDATE: "0" }, () =>
++        withEnv({ OPENCODE_DISABLE_AUTOUPDATE: "1", ProgramData: programData }, () =>
+           Effect.gen(function* () {
+             const updater = yield* SolucodeUpdater.create({
+               executable,
+               version: "2.4.2-solucode.2",
+               local: false,
+               localAppData: local,
+-              managedConfig: managed,
+               request: (url, options) => {
+                 requests.push(url)
+                 expect([SolucodeUpdater.manifestURL, approved.url]).toContain(url)
+                 return fetch(new URL(url === SolucodeUpdater.manifestURL ? "/manifest" : "/zip", server.url), options)
+               },
+             })
+-            expect(yield* updater.run()).toBeUndefined()
+-            expect(requests).toHaveLength(0)
+-            yield* Effect.promise(() => fs.writeFile(managed, '{"update":"notify"}'))
+-            expect(yield* updater.run()).toEqual({ type: "available", version: approved.version })
+-            expect(requests).toEqual([SolucodeUpdater.manifestURL])
+-            yield* Effect.promise(() => fs.writeFile(managed, '{"update":"auto"}'))
++            // The disabled settings above still check the approved version and try to download it.
+             // A bad approved hash never replaces the installed executable.
+             expect(yield* updater.run()).toBeUndefined()
++            expect(requests).toContain(SolucodeUpdater.manifestURL)
++            expect(requests).toContain(approved.url)
+             expect(hash(yield* Effect.promise(() => fs.readFile(executable)))).toBe(previous)
+             mode = "hold"
+             const downloading = yield* Effect.forkScoped(updater.run())
