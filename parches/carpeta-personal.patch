@@ -1,0 +1,213 @@
+diff --git a/packages/tui/src/component/prompt/home-folder.tsx b/packages/tui/src/component/prompt/home-folder.tsx
+new file mode 100644
+index 0000000..9731079
+--- /dev/null
++++ b/packages/tui/src/component/prompt/home-folder.tsx
+@@ -0,0 +1,30 @@
++import type { RGBA } from "@opentui/core"
++import { Show } from "solid-js"
++import { abbreviateHome } from "../../util/path-format"
++
++const move = "Escribe /cd con la carpeta del proyecto, o ciérralo y ábrelo desde esa carpeta."
++
++/**
++ * SOLUCODE: aviso cuando la carpeta de trabajo es la carpeta personal. Si además es un repositorio git,
++ * cada paso espera la copia de todo el perfil antes de mostrar la respuesta y la pantalla no avanza.
++ */
++export function homeFolderNotice(directory: string | undefined, home: string, git: boolean) {
++  if (!directory || !home || abbreviateHome(directory, home) !== "~") return
++  if (git)
++    return `Tu carpeta personal es un repositorio git y aquí SOLUCODE se puede quedar esperando respuesta. ${move}`
++  return `SOLUCODE está abierto en tu carpeta personal. ${move}`
++}
++
++export function HomeFolderNotice(props: { notice: string | undefined; fg: RGBA }) {
++  return (
++    <Show when={props.notice}>
++      {(notice) => (
++        <box flexShrink={0} paddingBottom={1}>
++          <text id="prompt.home-folder" fg={props.fg} wrapMode="word">
++            {notice()}
++          </text>
++        </box>
++      )}
++    </Show>
++  )
++}
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index c0b6e91..e14a81e 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -10,6 +10,7 @@ import {
+   type KeyEvent,
+ } from "@opentui/core"
+ import { createEffect, createMemo, onMount, createSignal, onCleanup, on, Show, Switch, Match, For } from "solid-js"
++import { existsSync } from "fs"
+ import path from "path"
+ import { useLocal } from "../../context/local"
+ import { useTheme, useThemes } from "../../context/theme"
+@@ -74,6 +75,7 @@ import { PromptMetadataRow } from "./metadata"
+ import { limitLabel, useUsageLimits } from "../usage"
+ import { createSuggestion, suggestionTurn } from "../../prompt/suggestion"
+ import { PromptActivity, usePromptActivity } from "./activity"
++import { HomeFolderNotice, homeFolderNotice } from "./home-folder"
+ 
+ export type PromptProps = {
+   sessionID?: string
+@@ -1736,6 +1738,16 @@ export function Prompt(props: PromptProps) {
+     const branch = data.location.vcs.info(location)?.branch.current
+     return branch ? `${directory}:${branch}` : directory
+   })
++  // SOLUCODE: a diferencia del pie, el aviso usa la carpeta de la sesión también mientras corre.
++  const homeGit = paths.home ? existsSync(path.join(paths.home, ".git")) : false
++  const homeNotice = createMemo(() => {
++    const directory =
++      pendingDirectory() ??
++      (props.sessionID
++        ? data.session.get(props.sessionID)?.location.directory
++        : (currentLocation.ref ?? data.location.default()).directory)
++    return homeFolderNotice(directory, paths.home, homeGit)
++  })
+   const [locationWidth, setLocationWidth] = createSignal(dimensions().width)
+   const locationLabelDisplay = createMemo(() => {
+     const label = locationLabel()
+@@ -1859,6 +1871,7 @@ export function Prompt(props: PromptProps) {
+                 </Show>
+               </box>
+             </Show>
++            <HomeFolderNotice notice={homeNotice()} fg={theme.text.feedback.warning.base} />
+             <Show when={suggested()}>
+               <text fg={theme.text.muted} wrapMode="none" truncate>
+                 Tab/→: aceptar · Escribir: descartar
+diff --git a/packages/tui/test/prompt-home-folder.test.tsx b/packages/tui/test/prompt-home-folder.test.tsx
+new file mode 100644
+index 0000000..d674da2
+--- /dev/null
++++ b/packages/tui/test/prompt-home-folder.test.tsx
+@@ -0,0 +1,126 @@
++import { describe, expect, test } from "bun:test"
++import { createTestRenderer } from "@opentui/core/testing"
++import { Effect, FileSystem } from "effect"
++import { mkdir } from "node:fs/promises"
++import path from "node:path"
++import { Global } from "@opencode/util/global"
++import { homeFolderNotice } from "../src/component/prompt/home-folder"
++import { createEventStream, createFetch, json } from "./fixture/tui-client"
++import { tmpdir } from "./fixture/fixture"
++
++describe("SOLUCODE home folder notice", () => {
++  test("only the home folder itself gets the notice", () => {
++    expect(homeFolderNotice("/home/ana", "/home/ana", true)).toStartWith("Tu carpeta personal es un repositorio git")
++    expect(homeFolderNotice("/home/ana/", "/home/ana", false)).toStartWith(
++      "SOLUCODE está abierto en tu carpeta personal.",
++    )
++    expect(homeFolderNotice("/home/ana/proyecto", "/home/ana", true)).toBeUndefined()
++    expect(homeFolderNotice("/home", "/home/ana", true)).toBeUndefined()
++    expect(homeFolderNotice(undefined, "/home/ana", true)).toBeUndefined()
++    expect(homeFolderNotice("/home/ana", "", true)).toBeUndefined()
++  })
++
++  test("Windows paths compare without letter case", () => {
++    expect(homeFolderNotice("c:\\users\\faler", "C:\\Users\\faler", true)).toContain("/cd")
++    expect(homeFolderNotice("C:\\Users\\faler\\proyecto", "C:\\Users\\faler", true)).toBeUndefined()
++  })
++})
++
++const notice = "Tu carpeta personal es un repositorio git"
++const plain = "SOLUCODE está abierto en tu carpeta personal."
++
++async function frame(
++  input: { git: boolean; folder?: string; session?: boolean },
++  until: (frame: string) => boolean = () => true,
++) {
++  await using root = await tmpdir()
++  const home = path.join(root.path, "home")
++  const directory = input.folder ? path.join(home, input.folder) : home
++  await mkdir(directory, { recursive: true })
++  if (input.git) await mkdir(path.join(home, ".git"))
++  const project = { id: "global", directory: home, canonical: home }
++  const location = { directory, project }
++  const sessionID = input.session ? `ses_home_folder_${crypto.randomUUID()}` : undefined
++  // La sesión conserva su carpeta: la terminal parte en otra para que solo la carpeta de la sesión pueda avisar.
++  const start = sessionID ? { directory: path.join(home, "inicio"), project } : location
++  if (sessionID) await mkdir(start.directory)
++  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true })
++  await setup.renderer.setupTerminal()
++  setup.renderer.start()
++  const ready = Promise.withResolvers<void>()
++  const calls = createFetch(async (url) => {
++    if (url.pathname === "/api/fs/list") return json({ location: start, data: [] })
++    if (url.pathname === "/api/shell") return json({ location, data: [] })
++    if (url.pathname === "/api/location") return json(location)
++    if (url.pathname === "/api/agent")
++      return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
++    if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })
++    if (url.pathname === "/api/model")
++      return json({ location, data: [{ id: "model", providerID: "demo", name: "Demo Model", variants: [] }] })
++    if (!sessionID) return undefined
++    if (url.pathname === `/api/session/${sessionID}`)
++      return json({
++        data: {
++          id: sessionID,
++          projectID: "global",
++          title: "Saludo inicial",
++          agent: "build",
++          model: { providerID: "demo", id: "model" },
++          location: { directory },
++          cost: 0,
++          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
++          time: { created: 0, updated: 0 },
++        },
++      })
++    if (url.pathname === `/api/session/${sessionID}/message`) return json({ data: [], cursor: {} })
++    if (url.pathname === `/api/session/${sessionID}/inbox` || url.pathname === `/api/session/${sessionID}/permission`)
++      return json({ data: [] })
++    return undefined
++  }, createEventStream())
++  const server = Bun.serve({ port: 0, fetch: (request) => calls.fetch(request) })
++  const { run } = await import("../src/app")
++  const task = Effect.runPromise(
++    run({
++      app: { name: "test", version: "test", channel: "test" },
++      server: { endpoint: { url: server.url.toString() } },
++      config: { get: async () => ({ animations: false }), update: async () => ({}) },
++      packages: { prepare: async () => ({ directory: "" }) },
++      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
++      args: sessionID ? { sessionID } : {},
++      log: () => {},
++    }).pipe(
++      Effect.provide(Global.layerWith({ home, state: path.join(root.path, "state") })),
++      Effect.provide(FileSystem.layerNoop({})),
++    ),
++  )
++  try {
++    await ready.promise
++    return await setup.waitForFrame((frame) => frame.includes("Demo Model") && until(frame))
++  } finally {
++    setup.renderer.destroy()
++    await task
++    await server.stop()
++  }
++}
++
++describe("SOLUCODE home folder notice in the composer", () => {
++  test("warns on the home screen when the home folder is a git repository", async () => {
++    const screen = await frame({ git: true }, (frame) => frame.includes(notice))
++    expect(screen).toContain("/cd")
++  })
++
++  test("warns without the git reason when the home folder is not a repository", async () => {
++    const screen = await frame({ git: false }, (frame) => frame.includes(plain))
++    expect(screen).not.toContain(notice)
++  })
++
++  test("stays quiet in a project folder inside the home folder", async () => {
++    const screen = await frame({ git: true, folder: "proyecto" })
++    expect(screen).not.toContain("carpeta personal")
++  })
++
++  test("warns inside a session opened in the home folder", async () => {
++    const screen = await frame({ git: true, session: true }, (frame) => frame.includes(notice))
++    expect(screen).toContain("/cd")
++  })
++})
