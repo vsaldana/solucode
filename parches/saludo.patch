@@ -1,0 +1,309 @@
+diff --git a/packages/tui/src/component/greeting-client.ts b/packages/tui/src/component/greeting-client.ts
+new file mode 100644
+index 0000000..6a2c77b
+--- /dev/null
++++ b/packages/tui/src/component/greeting-client.ts
+@@ -0,0 +1,68 @@
++// SOLUCODE: el saludo de la pantalla de inicio. Lo arma el router (GET /api/v1/saludo) con el primer nombre
++// de quien creó la llave, la hora y el calendario de Chile. Sin llave, o si el router no responde en 2 segundos,
++// saluda por la hora del equipo, sin nombre.
++const ROUTER = "https://router.conversus.digital"
++const TIMEOUT_MS = 2_000
++const MAX_LENGTH = 200
++
++export function localGreeting(date: Date) {
++  const hour = date.getHours()
++  if (hour >= 5 && hour < 12) return "Buenos días"
++  if (hour >= 12 && hour < 20) return "Buenas tardes"
++  return "Buenas noches"
++}
++
++export async function fetchGreeting(
++  input: {
++    key?: string
++    router?: string
++    request?: typeof fetch
++    timeoutMs?: number
++    now?: () => Date
++  } = {},
++) {
++  const local = () => localGreeting((input.now ?? (() => new Date()))())
++  const key = (input.key ?? process.env.ROUTER_LLAVE ?? "").trim()
++  if (!key) return local()
++  const router = (input.router ?? process.env.SOLUCODE_ROUTER_URL ?? ROUTER).replace(/\/+$/, "")
++  const request = input.request ?? fetch
++  const controller = new AbortController()
++  const ask = async () => {
++    try {
++      const response = await request(`${router}/api/v1/saludo`, {
++        headers: { authorization: `Bearer ${key}` },
++        signal: controller.signal,
++        redirect: "error",
++      })
++      if (!response.ok) return local()
++      const body = (await response.json()) as { texto?: unknown }
++      const text = typeof body?.texto === "string" ? body.texto.trim() : ""
++      return text && text.length <= MAX_LENGTH ? text : local()
++    } catch {
++      return local()
++    }
++  }
++  let timer: ReturnType<typeof setTimeout> | undefined
++  const late = new Promise<string>((resolve) => {
++    timer = setTimeout(() => {
++      controller.abort()
++      resolve(local())
++    }, input.timeoutMs ?? TIMEOUT_MS)
++  })
++  try {
++    return await Promise.race([ask(), late])
++  } finally {
++    clearTimeout(timer)
++  }
++}
++
++// Un saludo por proceso: volver a la pantalla de inicio no le pide otro al router.
++let pending: Promise<string> | undefined
++export function greeting() {
++  pending ??= fetchGreeting()
++  return pending
++}
++
++export function resetGreeting() {
++  pending = undefined
++}
+diff --git a/packages/tui/src/component/greeting.tsx b/packages/tui/src/component/greeting.tsx
+new file mode 100644
+index 0000000..89db574
+--- /dev/null
++++ b/packages/tui/src/component/greeting.tsx
+@@ -0,0 +1,27 @@
++import { createSignal, onCleanup, Show } from "solid-js"
++import { useTheme } from "../context/theme"
++import { FadeInText } from "./fade-in-text"
++import { greeting } from "./greeting-client"
++
++// SOLUCODE: el saludo bajo el logo (greeting-client.ts). Nunca atrasa la apertura: el cuadro para escribir no lo
++// espera, y la línea queda reservada desde el principio para que nada salte cuando llega.
++export function Greeting() {
++  const theme = useTheme()
++  const [text, setText] = createSignal<string>()
++  let alive = true
++  onCleanup(() => (alive = false))
++  void greeting().then((value) => {
++    if (alive) setText(value)
++  })
++  return (
++    <box flexShrink={0} width="100%" maxWidth={75} minHeight={1} flexDirection="row" justifyContent="center">
++      <Show when={text()}>
++        {(value) => (
++          <FadeInText fg={theme.text.base} backdrop={theme.background.base} wrapMode="word" selectable={false}>
++            {value()}
++          </FadeInText>
++        )}
++      </Show>
++    </box>
++  )
++}
+diff --git a/packages/tui/src/routes/home.tsx b/packages/tui/src/routes/home.tsx
+index 90e1a94..6cfdee4 100644
+--- a/packages/tui/src/routes/home.tsx
++++ b/packages/tui/src/routes/home.tsx
+@@ -1,6 +1,7 @@
+ import { Prompt, type PromptRef } from "../component/prompt"
+ import { createEffect, createMemo, createSignal, onMount, Show, untrack } from "solid-js"
+ import { Logo } from "../component/logo"
++import { Greeting } from "../component/greeting"
+ import { useArgs } from "../context/args"
+ import { useRouteData } from "../context/route"
+ import { usePromptRef } from "../context/prompt"
+@@ -97,6 +98,7 @@ export function Home() {
+           <Logo />
+         </box>
+         <box height={1} flexShrink={0} />
++        <Greeting />
+         <UpdateNotification width={logoWidth()} />
+         <box width="100%" maxWidth={75} zIndex={1000} paddingTop={1} flexShrink={0} position="relative">
+           <Prompt ref={bind} placeholders={placeholder} disabled={forms().length > 0} />
+diff --git a/packages/tui/test/greeting.test.tsx b/packages/tui/test/greeting.test.tsx
+new file mode 100644
+index 0000000..815ad8d
+--- /dev/null
++++ b/packages/tui/test/greeting.test.tsx
+@@ -0,0 +1,155 @@
++import { describe, expect, test } from "bun:test"
++import { createTestRenderer } from "@opentui/core/testing"
++import { Effect, FileSystem } from "effect"
++import { mkdir } from "node:fs/promises"
++import path from "node:path"
++import { Global } from "@opencode/util/global"
++import { fetchGreeting, localGreeting } from "../src/component/greeting-client"
++import { createEventStream, createFetch, json } from "./fixture/tui-client"
++import { tmpdir } from "./fixture/fixture"
++
++const at = (hour: number, minute = 0) => new Date(2026, 10, 30, hour, minute)
++const now = () => at(15)
++
++describe("SOLUCODE greeting", () => {
++  test("the local greeting follows the computer's clock", () => {
++    expect(localGreeting(at(4, 59))).toBe("Buenas noches")
++    expect(localGreeting(at(5))).toBe("Buenos días")
++    expect(localGreeting(at(11, 59))).toBe("Buenos días")
++    expect(localGreeting(at(12))).toBe("Buenas tardes")
++    expect(localGreeting(at(19, 59))).toBe("Buenas tardes")
++    expect(localGreeting(at(20))).toBe("Buenas noches")
++    expect(localGreeting(at(3))).toBe("Buenas noches")
++  })
++
++  test("asks the router with the key and shows its phrase", async () => {
++    const calls: { url: string; authorization: string | null }[] = []
++    const text = await fetchGreeting({
++      key: " llave-ana ",
++      now,
++      request: (async (url: string, init?: RequestInit) => {
++        calls.push({ url, authorization: new Headers(init?.headers).get("authorization") })
++        return json({ texto: "Buenas tardes, Ana. Que la sobremesa no se note en el código." })
++      }) as typeof fetch,
++    })
++    expect(text).toBe("Buenas tardes, Ana. Que la sobremesa no se note en el código.")
++    expect(calls).toEqual([
++      { url: "https://router.conversus.digital/api/v1/saludo", authorization: "Bearer llave-ana" },
++    ])
++  })
++
++  test("without a key it greets locally and never calls the router", async () => {
++    let called = false
++    const request = (async () => {
++      called = true
++      return json({ texto: "no" })
++    }) as unknown as typeof fetch
++    expect(await fetchGreeting({ key: "", now, request })).toBe("Buenas tardes")
++    expect(called).toBe(false)
++  })
++
++  test("an old router, a network error or a bad body fall back to the local greeting", async () => {
++    const answer = (response: () => Response | Promise<Response>) =>
++      fetchGreeting({ key: "llave", now, request: (async () => response()) as unknown as typeof fetch })
++    expect(await answer(() => new Response("no existe", { status: 404 }))).toBe("Buenas tardes")
++    expect(await answer(() => Promise.reject(new Error("sin red")))).toBe("Buenas tardes")
++    expect(await answer(() => new Response("no es json"))).toBe("Buenas tardes")
++    expect(await answer(() => json({ texto: 7 }))).toBe("Buenas tardes")
++    expect(await answer(() => json({ texto: "   " }))).toBe("Buenas tardes")
++    expect(await answer(() => json({ texto: "x".repeat(201) }))).toBe("Buenas tardes")
++  })
++
++  test("a router that does not answer in time gives the local greeting and is aborted", async () => {
++    let signal: AbortSignal | undefined
++    const started = Date.now()
++    const text = await fetchGreeting({
++      key: "llave",
++      now,
++      timeoutMs: 50,
++      request: ((_url: string, init?: RequestInit) => {
++        signal = init?.signal ?? undefined
++        return new Promise<Response>(() => {})
++      }) as unknown as typeof fetch,
++    })
++    expect(text).toBe("Buenas tardes")
++    expect(signal?.aborted).toBe(true)
++    expect(Date.now() - started).toBeLessThan(5_000)
++  })
++})
++
++const phrase = "Buenas tardes, Ana. Que la sobremesa no se note en el código."
++
++async function homeFrame(input: { router: boolean }, until: (frame: string) => boolean) {
++  await using root = await tmpdir()
++  const home = path.join(root.path, "home")
++  const directory = path.join(home, "proyecto")
++  await mkdir(directory, { recursive: true })
++  const project = { id: "global", directory: home, canonical: home }
++  const location = { directory, project }
++  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true })
++  await setup.renderer.setupTerminal()
++  setup.renderer.start()
++  const ready = Promise.withResolvers<void>()
++  const asked: (string | null)[] = []
++  const calls = createFetch(async (url, request) => {
++    if (url.pathname === "/api/v1/saludo") {
++      asked.push(request.headers.get("authorization"))
++      return json({ texto: phrase })
++    }
++    if (url.pathname === "/api/fs/list") return json({ location, data: [] })
++    if (url.pathname === "/api/shell") return json({ location, data: [] })
++    if (url.pathname === "/api/location") return json(location)
++    if (url.pathname === "/api/agent")
++      return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
++    if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })
++    if (url.pathname === "/api/model")
++      return json({ location, data: [{ id: "model", providerID: "demo", name: "Demo Model", variants: [] }] })
++    return undefined
++  }, createEventStream())
++  const server = Bun.serve({ port: 0, fetch: (request) => calls.fetch(request) })
++  if (input.router) {
++    process.env.ROUTER_LLAVE = "llave-ana"
++    process.env.SOLUCODE_ROUTER_URL = server.url.toString()
++  }
++  const { run } = await import("../src/app")
++  const task = Effect.runPromise(
++    run({
++      app: { name: "test", version: "test", channel: "test" },
++      server: { endpoint: { url: server.url.toString() } },
++      config: { get: async () => ({ animations: false }), update: async () => ({}) },
++      packages: { prepare: async () => ({ directory: "" }) },
++      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
++      args: {},
++      log: () => {},
++    }).pipe(
++      Effect.provide(Global.layerWith({ home, state: path.join(root.path, "state") })),
++      Effect.provide(FileSystem.layerNoop({})),
++    ),
++  )
++  try {
++    await ready.promise
++    const screen = await setup.waitForFrame((frame) => frame.includes("Demo Model") && until(frame))
++    return { screen, asked }
++  } finally {
++    delete process.env.ROUTER_LLAVE
++    delete process.env.SOLUCODE_ROUTER_URL
++    setup.renderer.destroy()
++    await task
++    await server.stop()
++  }
++}
++
++describe("SOLUCODE greeting on the home screen", () => {
++  test("shows the router's phrase under the logo", async () => {
++    const { screen, asked } = await homeFrame({ router: true }, (frame) => frame.includes(phrase))
++    expect(asked).toEqual(["Bearer llave-ana"])
++    expect(screen.indexOf(phrase)).toBeLessThan(screen.indexOf("Demo Model"))
++  })
++
++  test("greets by the computer's clock without a key", async () => {
++    const local = ["Buenos días", "Buenas tardes", "Buenas noches"]
++    const { screen, asked } = await homeFrame({ router: false }, (frame) => local.some((text) => frame.includes(text)))
++    expect(asked).toEqual([])
++    expect(screen).not.toContain("Ana")
++  })
++})
+diff --git a/packages/tui/test/preload.ts b/packages/tui/test/preload.ts
+index fd5b6f3..fbc4497 100644
+--- a/packages/tui/test/preload.ts
++++ b/packages/tui/test/preload.ts
+@@ -1,10 +1,16 @@
+ import { NativeError, NativeStatus, OptimizedBuffer } from "@opentui/core"
+ import { afterEach } from "bun:test"
+ import { takeDraft } from "../src/component/prompt/draft-stash"
++import { resetGreeting } from "../src/component/greeting-client"
++
++// SOLUCODE: las pruebas nunca le piden el saludo al router de verdad, aunque el equipo tenga la llave puesta.
++delete process.env.ROUTER_LLAVE
++delete process.env.SOLUCODE_ROUTER_URL
+ 
+ // A new test owns a fresh home composer, even when the previous app saved a draft on disposal.
+ afterEach(() => {
+   takeDraft(undefined)
++  resetGreeting()
+ })
+ 
+ // Workaround: OpenTUI's test renderer can read a frame while the native writer is still flushing
