@@ -127,3 +127,12 @@ o un uso sin TUI, no se actualiza sola.
 Para pasar desde `.2` o anteriores hay que ejecutar el instalador de producción una vez, porque esas
 versiones deshabilitaban la autoactualización. El router publica una versión solamente después de aprobar
 su release y hash. Las respuestas antiguas del manifiesto nunca provocan un downgrade.
+
+Desde `.9` el reemplazo espera al antivirus. El 30-11-2026 un desarrollador corrió `solucode upgrade` de `.3`
+a `.7` y Windows respondió EBUSY: otro programa tenía abierto el ejecutable recién bajado, que el actualizador
+acababa de ejecutar para leer su versión. Hasta `.8` el actualizador se rinde al primer rechazo, restaura la
+versión anterior y el error de la carpeta temporal tapa al primero. Desde `.9` reintenta por un minuto, desde
+100 ms y hasta 2 s entre intentos, y cada intento deja todo como estaba si falla. Borrar la carpeta temporal
+ya no hace fallar la actualización: si Windows no la deja borrar, la barre el intento siguiente.
+La corrección viaja dentro de `.9`. Quien esté en `.8` o antes actualiza con el código anterior, y si ese
+intento falla igual, el instalador de producción reemplaza el programa sin ese paso.
