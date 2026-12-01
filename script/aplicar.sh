@@ -49,4 +49,7 @@ echo "saludo aplicado con parches/saludo.patch"
 git apply --check "$raiz/parches/actualizacion-reintento.patch"
 git apply "$raiz/parches/actualizacion-reintento.patch"
 echo "reintento de la actualización aplicado con parches/actualizacion-reintento.patch"
+git apply --check "$raiz/parches/interfaz.patch"
+git apply "$raiz/parches/interfaz.patch"
+echo "interfaz aplicada con parches/interfaz.patch"
 git --no-pager diff --stat

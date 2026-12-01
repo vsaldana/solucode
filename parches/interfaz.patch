@@ -1,0 +1,1158 @@
+diff --git a/packages/tui/src/component/greeting.tsx b/packages/tui/src/component/greeting.tsx
+index 89db574..2ab804c 100644
+--- a/packages/tui/src/component/greeting.tsx
++++ b/packages/tui/src/component/greeting.tsx
+@@ -1,11 +1,18 @@
+-import { createSignal, onCleanup, Show } from "solid-js"
++import { TextAttributes } from "@opentui/core"
++import { createMemo, createSignal, onCleanup, Show } from "solid-js"
+ import { useTheme } from "../context/theme"
+ import { FadeInText } from "./fade-in-text"
+ import { greeting } from "./greeting-client"
+ 
++// El saludo llega como una sola frase. La primera oración es el titular; el resto, la frase del día.
++export function splitGreeting(text: string) {
++  const parts = /^(.+?[.!?])\s+(\S.*)$/s.exec(text.trim())
++  return parts ? { hello: parts[1], phrase: parts[2] } : { hello: text.trim(), phrase: undefined }
++}
++
+ // SOLUCODE: el saludo bajo el logo (greeting-client.ts). Nunca atrasa la apertura: el cuadro para escribir no lo
+-// espera, y la línea queda reservada desde el principio para que nada salte cuando llega.
+-export function Greeting() {
++// espera, y sus dos líneas quedan reservadas desde el principio para que nada salte cuando llega.
++export function Greeting(props: { indent?: number }) {
+   const theme = useTheme()
+   const [text, setText] = createSignal<string>()
+   let alive = true
+@@ -13,13 +20,30 @@ export function Greeting() {
+   void greeting().then((value) => {
+     if (alive) setText(value)
+   })
++  const parts = createMemo(() => {
++    const value = text()
++    return value ? splitGreeting(value) : undefined
++  })
+   return (
+-    <box flexShrink={0} width="100%" maxWidth={75} minHeight={1} flexDirection="row" justifyContent="center">
+-      <Show when={text()}>
++    <box flexShrink={0} width="100%" minHeight={2} paddingLeft={props.indent ?? 0}>
++      <Show when={parts()}>
+         {(value) => (
+-          <FadeInText fg={theme.text.base} backdrop={theme.background.base} wrapMode="word" selectable={false}>
+-            {value()}
+-          </FadeInText>
++          <>
++            <FadeInText
++              fg={theme.text.base}
++              backdrop={theme.background.base}
++              attributes={TextAttributes.BOLD}
++              wrapMode="word"
++              selectable={false}
++            >
++              {value().hello}
++            </FadeInText>
++            <Show when={value().phrase}>
++              <FadeInText fg={theme.text.muted} backdrop={theme.background.base} wrapMode="word" selectable={false}>
++                {value().phrase}
++              </FadeInText>
++            </Show>
++          </>
+         )}
+       </Show>
+     </box>
+diff --git a/packages/tui/src/component/logo.tsx b/packages/tui/src/component/logo.tsx
+index 3eb30bc..e9d5883 100644
+--- a/packages/tui/src/component/logo.tsx
++++ b/packages/tui/src/component/logo.tsx
+@@ -1,19 +1,24 @@
+ import { RGBA, TextAttributes } from "@opentui/core"
+-import { For, type JSX } from "solid-js"
++import { For, Show } from "solid-js"
+ import { useTerminalDimensions } from "@opentui/solid"
+ import { useTheme } from "../context/theme"
+ import { tint } from "../theme/color"
+-import { logo, sigmaLine } from "../logo"
++import { sigmaLine, sigmaRows } from "../logo"
+ 
+-function Sigma() {
++function Sigma(props: { large: boolean }) {
++  const theme = useTheme()
++  // El borde del disco se mezcla con el fondo del tema; el resto lleva el color fijo de la marca.
++  const color = (hex: string | undefined, alpha: number) =>
++    hex === undefined || alpha >= 1 ? hex : tint(theme.background.base, RGBA.fromHex(hex), alpha)
++  const rows = () => Array.from({ length: props.large ? sigmaRows.large : sigmaRows.small }, (_, row) => row)
+   return (
+     <box flexShrink={0}>
+-      <For each={[0, 1, 2, 3]}>
++      <For each={rows()}>
+         {(row) => (
+           <box flexDirection="row">
+-            <For each={sigmaLine(row)}>
++            <For each={sigmaLine(row, props.large)}>
+               {(cell) => (
+-                <text fg={cell.fg} bg={cell.bg} selectable={false}>
++                <text fg={color(cell.fg, cell.fgAlpha)} bg={color(cell.bg, cell.bgAlpha)} selectable={false}>
+                   {cell.char}
+                 </text>
+               )}
+@@ -25,96 +30,40 @@ function Sigma() {
+   )
+ }
+ 
++// SOLUCODE: el emblema y el nombre. El emblema lleva la marca; el nombre va en la letra de la terminal, espaciado,
++// para que la pantalla de inicio la encabece el saludo y no un rótulo de bloques.
+ export function Logo() {
+   const theme = useTheme()
+   const dimensions = useTerminalDimensions()
+-
+-  const renderLine = (line: string, fg: RGBA, bold: boolean): JSX.Element[] => {
+-    const shadow = tint(theme.background.base, fg, 0.25)
+-    const attrs = bold ? TextAttributes.BOLD : undefined
+-    return Array.from(line).map((char) => {
+-      if (char === "_") {
+-        return (
+-          <text fg={fg} bg={shadow} attributes={attrs} selectable={false}>
+-            {" "}
+-          </text>
+-        )
+-      }
+-      if (char === "^") {
+-        return (
+-          <text fg={fg} bg={shadow} attributes={attrs} selectable={false}>
+-            ▀
+-          </text>
+-        )
+-      }
+-      if (char === "~") {
+-        return (
+-          <text fg={shadow} attributes={attrs} selectable={false}>
+-            ▀
+-          </text>
+-        )
+-      }
+-      if (char === ",") {
+-        return (
+-          <text fg={shadow} attributes={attrs} selectable={false}>
+-            ▄
+-          </text>
+-        )
+-      }
+-      return (
+-        <text fg={fg} attributes={attrs} selectable={false}>
+-          {char}
+-        </text>
+-      )
+-    })
+-  }
++  const compact = () => dimensions().width < 34
++  const large = () => dimensions().width >= 44 && dimensions().height >= 24
+ 
+   return (
+     <box>
+-      {dimensions().height < 12 ? null : dimensions().width < 22 ? (
+-        <text fg={theme.text.base} attributes={TextAttributes.BOLD} selectable={false}>
+-          {dimensions().width < 12 ? "Σ" : "Σ SOLUCODE"}
+-        </text>
+-      ) : dimensions().width < 34 ? (
+-        <box flexDirection="row" gap={2} alignItems="center">
+-          <Sigma />
+-          <text fg={theme.text.base} attributes={TextAttributes.BOLD} selectable={false}>
+-            SOLUCODE
+-          </text>
+-        </box>
+-      ) : (
+-        <box flexDirection="row" gap={2} alignItems="center">
+-          <Sigma />
+-          <box>
+-            {dimensions().width < 54 ? (
+-              <>
+-                <For each={logo.left.slice(1)}>
+-                  {(line) => <box flexDirection="row">{renderLine(line, theme.text.muted, false)}</box>}
+-                </For>
+-                <For each={logo.right}>
+-                  {(line) => <box flexDirection="row">{renderLine(line, theme.text.base, true)}</box>}
+-                </For>
+-              </>
+-            ) : (
+-              <For each={logo.left}>
+-                {(line, index) => (
+-                  <box flexDirection="row" gap={1}>
+-                    <box flexDirection="row">{renderLine(line, theme.text.muted, false)}</box>
+-                    <box flexDirection="row">{renderLine(logo.right[index()], theme.text.base, true)}</box>
+-                  </box>
+-                )}
+-              </For>
+-            )}
++      <Show when={dimensions().height >= 12}>
++        <Show
++          when={dimensions().width >= 22}
++          fallback={
++            <text fg={theme.text.base} attributes={TextAttributes.BOLD} selectable={false}>
++              {dimensions().width < 12 ? "Σ" : "Σ SOLUCODE"}
++            </text>
++          }
++        >
++          <box flexDirection="row" gap={compact() ? 2 : 3} alignItems="center">
++            <Sigma large={large()} />
++            <box>
++              <text fg={theme.text.base} attributes={TextAttributes.BOLD} selectable={false}>
++                {compact() ? "SOLUCODE" : "S O L U C O D E"}
++              </text>
++              <Show when={!compact()}>
++                <text fg={theme.text.muted} selectable={false}>
++                  basado en OpenCode
++                </text>
++              </Show>
++            </box>
+           </box>
+-        </box>
+-      )}
+-      {dimensions().height < 12 || dimensions().width < 22 ? null : (
+-        <box flexDirection="row" justifyContent="flex-end">
+-          <text fg={theme.text.muted} attributes={TextAttributes.DIM} selectable={false}>
+-            basado en OpenCode
+-          </text>
+-        </box>
+-      )}
++        </Show>
++      </Show>
+     </box>
+   )
+ }
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index e14a81e..8fab9b8 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -1713,10 +1713,10 @@ export function Prompt(props: PromptProps) {
+     const value = (() => {
+       if (store.mode === "shell") {
+         if (!shell().length) return undefined
+-        return `Run a command… "${shell()[store.placeholder % shell().length]}"`
++        return `Ejecuta un comando… «${shell()[store.placeholder % shell().length]}»`
+       }
+       if (!list().length) return undefined
+-      return `Ask anything… "${list()[store.placeholder % list().length]}"`
++      return `Pide lo que necesites… «${list()[store.placeholder % list().length]}»`
+     })()
+     if (!value) return undefined
+     const width = dimensions().width < 44 ? dimensions().width - 5 : Math.min(75, dimensions().width - 4) - 5
+diff --git a/packages/tui/src/context/theme.tsx b/packages/tui/src/context/theme.tsx
+index 97acd21..40148a1 100644
+--- a/packages/tui/src/context/theme.tsx
++++ b/packages/tui/src/context/theme.tsx
+@@ -9,6 +9,7 @@ import {
+ } from "@opencode/theme/tui"
+ import {
+   allThemes,
++  DEFAULT_THEME,
+   hasTheme,
+   parseTheme,
+   setCustomThemes,
+@@ -121,7 +122,7 @@ type ThemeContextValue = {
+ const [store, setStore] = createStore<State>({
+   mode: "dark",
+   lock: undefined,
+-  active: "opencode",
++  active: DEFAULT_THEME,
+   ready: false,
+ })
+ const [themeSources, setThemeSources] = createSignal(allThemes())
+@@ -144,7 +145,7 @@ const themeContext = createSimpleContext({
+         const mode = lock ?? renderer.themeMode ?? props.mode
+         draft.mode = mode
+         draft.lock = lock
+-        draft.active = config.theme?.name || "opencode"
++        draft.active = config.theme?.name || DEFAULT_THEME
+         draft.ready = false
+       }),
+     )
+@@ -153,7 +154,7 @@ const themeContext = createSimpleContext({
+       on(
+         () => config.theme?.name,
+         (name) => {
+-          const theme = name || "opencode"
++          const theme = name || DEFAULT_THEME
+           if (store.active === theme) return
+           setStore("active", theme)
+           if (theme === "system") refreshPalette()
+@@ -315,7 +316,7 @@ const themeContext = createSimpleContext({
+     const selected = createMemo(() => {
+       const sources = available()
+       const active = alias(store.active)
+-      const name = sources[active] ? active : "opencode"
++      const name = sources[active] ? active : DEFAULT_THEME
+       try {
+         return loadTheme(sources[name], name, store.mode, newDesigns())
+       } catch (error) {
+diff --git a/packages/tui/src/logo.ts b/packages/tui/src/logo.ts
+index fe3c7ee..03517ab 100644
+--- a/packages/tui/src/logo.ts
++++ b/packages/tui/src/logo.ts
+@@ -19,13 +19,47 @@ const sigma = [
+   " cwwwwwc ",
+   "  ccccc  ",
+ ]
+-const coloresSigma: Record<string, string | undefined> = { c: "#00abc1", w: "#ffffff" }
++// El mismo sigma con el doble de detalle, para la pantalla de inicio cuando hay espacio.
++// «a» y «b» son el borde del disco: turquesa a un tercio y a dos tercios sobre el fondo, para que se vea redondo.
++const sigmaGrande = [
++  "   abccba   ",
++  "  bccccccb  ",
++  " bcwwwwwwcb ",
++  "accwwcccwcca",
++  "bcccwwcccccb",
++  "cccccwwccccc",
++  "cccccwwccccc",
++  "bcccwwcccccb",
++  "accwwcccwcca",
++  " bcwwwwwwcb ",
++  "  bccccccb  ",
++  "   abccba   ",
++]
++const coloresSigma: Record<string, string | undefined> = { a: "#00abc1", b: "#00abc1", c: "#00abc1", w: "#ffffff" }
++const coberturaSigma: Record<string, number | undefined> = { a: 1 / 3, b: 2 / 3 }
++
++/** Filas de terminal que ocupa cada tamaño del emblema. */
++export const sigmaRows = { small: sigma.length / 2, large: sigmaGrande.length / 2 }
+ 
+-export function sigmaLine(row: number) {
+-  return Array.from(sigma[row * 2], (pixel, column) => {
+-    const bottom = sigma[row * 2 + 1][column]
++export function sigmaLine(row: number, large = false) {
++  const art = large ? sigmaGrande : sigma
++  return Array.from(art[row * 2], (pixel, column) => {
++    const bottom = art[row * 2 + 1][column]
++    // fgAlpha y bgAlpha dicen cuánto del color va sobre el fondo; quien no conoce el fondo los ignora.
+     return pixel === " "
+-      ? { char: bottom === " " ? " " : "▄", fg: coloresSigma[bottom], bg: undefined }
+-      : { char: "▀", fg: coloresSigma[pixel], bg: coloresSigma[bottom] }
++      ? {
++          char: bottom === " " ? " " : "▄",
++          fg: coloresSigma[bottom],
++          bg: undefined,
++          fgAlpha: coberturaSigma[bottom] ?? 1,
++          bgAlpha: 1,
++        }
++      : {
++          char: "▀",
++          fg: coloresSigma[pixel],
++          bg: coloresSigma[bottom],
++          fgAlpha: coberturaSigma[pixel] ?? 1,
++          bgAlpha: coberturaSigma[bottom] ?? 1,
++        }
+   })
+ }
+diff --git a/packages/tui/src/routes/home.tsx b/packages/tui/src/routes/home.tsx
+index 6cfdee4..90ab802 100644
+--- a/packages/tui/src/routes/home.tsx
++++ b/packages/tui/src/routes/home.tsx
+@@ -19,7 +19,7 @@ import { FadeInText } from "../component/fade-in-text"
+ 
+ let once = false
+ const placeholder = {
+-  normal: ["Fix a TODO in the codebase", "What is the tech stack of this project?", "Fix broken tests"],
++  normal: ["Corrige un TODO del código", "¿Qué tecnologías usa este proyecto?", "Arregla las pruebas que fallan"],
+   shell: ["ls -la", "git status", "pwd"],
+ }
+ 
+@@ -33,7 +33,8 @@ export function Home() {
+   const data = useData()
+   const location = useLocation()
+   const dimensions = useTerminalDimensions()
+-  const [logoWidth, setLogoWidth] = createSignal(0)
++  // SOLUCODE: el emblema, el saludo y el aviso comparten el borde izquierdo del texto del cuadro para escribir.
++  const indent = () => (dimensions().width < 44 ? 2 : 3)
+   // Global MCP elicitations can arrive without a session route, so keep them reachable from Home.
+   const currentLocation = () => route.location ?? data.location.default()
+   const forms = createMemo(() => data.session.form.list("global", currentLocation()) ?? [])
+@@ -89,19 +90,16 @@ export function Home() {
+       >
+         <box flexGrow={1} minHeight={0} />
+         <box height={3} minHeight={0} flexShrink={1} />
+-        <box
+-          flexShrink={0}
+-          onSizeChange={function () {
+-            setLogoWidth(this.width)
+-          }}
+-        >
+-          <Logo />
+-        </box>
+-        <box height={1} flexShrink={0} />
+-        <Greeting />
+-        <UpdateNotification width={logoWidth()} />
+-        <box width="100%" maxWidth={75} zIndex={1000} paddingTop={1} flexShrink={0} position="relative">
+-          <Prompt ref={bind} placeholders={placeholder} disabled={forms().length > 0} />
++        <box width="100%" maxWidth={75} flexShrink={0}>
++          <box flexShrink={0} paddingLeft={indent()}>
++            <Logo />
++          </box>
++          <box height={1} flexShrink={0} />
++          <Greeting indent={indent()} />
++          <UpdateNotification indent={indent()} />
++          <box width="100%" zIndex={1000} paddingTop={1} flexShrink={0} position="relative">
++            <Prompt ref={bind} placeholders={placeholder} disabled={forms().length > 0} />
++          </box>
+         </box>
+         <box flexGrow={1} minHeight={0} />
+       </box>
+@@ -124,7 +122,7 @@ export function Home() {
+   )
+ }
+ 
+-function UpdateNotification(props: { width: number }) {
++function UpdateNotification(props: { indent: number }) {
+   const update = useUpdateNotification()
+   const exit = useExit()
+   const theme = useTheme()
+@@ -144,8 +142,8 @@ function UpdateNotification(props: { width: number }) {
+             <box
+               flexShrink={0}
+               flexDirection="row"
+-              justifyContent="center"
+-              width={props.width}
++              alignSelf="flex-start"
++              marginLeft={props.indent}
+               maxWidth="100%"
+               gap={1}
+               backgroundColor={hovered() ? theme.background.action.primary.hovered : undefined}
+diff --git a/packages/tui/src/routes/session/activity-preview.tsx b/packages/tui/src/routes/session/activity-preview.tsx
+index cd8a530..8d1e0cd 100644
+--- a/packages/tui/src/routes/session/activity-preview.tsx
++++ b/packages/tui/src/routes/session/activity-preview.tsx
+@@ -1,5 +1,5 @@
+ import type { SessionMessageAssistantTool } from "@opencode/client"
+-import { createMemo, Show } from "solid-js"
++import { createMemo, For, Show } from "solid-js"
+ import stripAnsi from "strip-ansi"
+ import { useTheme } from "../../context/theme"
+ import { parseApplyPatchFiles, parseScriptChanges } from "../../util/tool-changes"
+@@ -34,6 +34,7 @@ export function toolPreview(part: SessionMessageAssistantTool, draftOnly = false
+         .slice(-2)
+         .map((file) => `${file.relativePath}\n${file.patch || "(sin vista de texto)"}`)
+         .join("\n"),
++      diff: true,
+     }
+   }
+   const input = part.state.input
+@@ -62,11 +63,12 @@ export function toolPreview(part: SessionMessageAssistantTool, draftOnly = false
+               .map((line) => `+ ${line}`)
+               .join("\n"),
+           ].join("\n"),
++          diff: true,
+         }
+       : undefined
+   }
+   if (name === "patch" && typeof input.patchText === "string")
+-    return { title: "Parche en curso · sin confirmar", text: input.patchText }
++    return { title: "Parche en curso · sin confirmar", text: input.patchText, diff: true }
+   if (draftOnly) return
+   const output = typeof metadata.output === "string" ? metadata.output : ""
+   return output ? { title: "Salida parcial", text: output, tail: true } : undefined
+@@ -85,6 +87,14 @@ export function ToolActivityPreview(props: { part: SessionMessageAssistantTool;
+     const source = value.tail && clean.length > limit ? `…${clean.slice(-limit + 1)}` : clean
+     return collapseToolOutput(source, 6, limit).output
+   })
++  // Las líneas de un cambio llevan el color de lo agregado y de lo quitado, como en la vista completa.
++  const color = (line: string) => {
++    if (!preview()?.diff) return theme.text.base
++    if (line.startsWith("@@")) return theme.diff.text.hunkHeader
++    if (line.startsWith("+")) return theme.diff.text.added
++    if (line.startsWith("-")) return theme.diff.text.removed
++    return theme.text.base
++  }
+   return (
+     <Show when={preview()}>
+       {(value) => (
+@@ -93,7 +103,14 @@ export function ToolActivityPreview(props: { part: SessionMessageAssistantTool;
+             {value().title}
+           </text>
+           <text fg={theme.text.base} wrapMode="char" maxHeight={6}>
+-            {text()}
++            <For each={text().split("\n")}>
++              {(line, index) => (
++                <span style={{ fg: color(line) }}>
++                  {index() > 0 ? "\n" : ""}
++                  {line}
++                </span>
++              )}
++            </For>
+           </text>
+         </box>
+       )}
+diff --git a/packages/tui/src/theme/assets/v2/solucode.json b/packages/tui/src/theme/assets/v2/solucode.json
+new file mode 100644
+index 0000000..e825443
+--- /dev/null
++++ b/packages/tui/src/theme/assets/v2/solucode.json
+@@ -0,0 +1,372 @@
++{
++  "$schema": "https://opencode.ai/theme.json",
++  "base": {
++    "categorical": [
++      "turquesa",
++      "cobre",
++      "malaquita",
++      "pirita",
++      "azurita",
++      "cuprita"
++    ],
++    "text": {
++      "base": "$hue.neutral.100",
++      "muted": "$hue.neutral.300",
++      "action": {
++        "primary": {
++          "base": "$text.base",
++          "$disabled": "$text.muted",
++          "$focused": "$text.base",
++          "$selected": "$hue.interactive.400"
++        },
++        "secondary": {
++          "base": "$text.muted",
++          "$hovered": "$text.base",
++          "$focused": "$hue.interactive.200"
++        },
++        "destructive": {
++          "base": "$hue.neutral.900",
++          "$disabled": "$text.muted"
++        }
++      },
++      "formfield": {
++        "base": "$text.base",
++        "$hovered": "$hue.interactive.400",
++        "$focused": "$hue.interactive.400",
++        "$pressed": "$hue.interactive.400",
++        "$disabled": "$text.muted",
++        "$selected": "$hue.interactive.400"
++      },
++      "feedback": {
++        "error": {
++          "base": "$hue.cuprita.400"
++        },
++        "warning": {
++          "base": "$hue.pirita.400"
++        },
++        "success": {
++          "base": "$hue.malaquita.400"
++        },
++        "info": {
++          "base": "$hue.azurita.400"
++        }
++      }
++    },
++    "background": {
++      "base": "$hue.neutral.900",
++      "raised": {
++        "base": "$hue.neutral.700",
++        "high": "$hue.neutral.600",
++        "max": "$hue.neutral.500"
++      },
++      "action": {
++        "primary": {
++          "base": "transparent",
++          "$hovered": "$hue.neutral.700",
++          "$focused": "$hue.interactive.600",
++          "$selected": "transparent"
++        },
++        "secondary": {
++          "base": "transparent"
++        },
++        "destructive": {
++          "base": "$hue.cuprita.400"
++        }
++      },
++      "formfield": {
++        "base": "$background.base"
++      },
++      "feedback": {
++        "error": {
++          "base": "$background.base"
++        },
++        "warning": {
++          "base": "$background.base"
++        },
++        "success": {
++          "base": "$background.base"
++        },
++        "info": {
++          "base": "$background.base"
++        }
++      }
++    },
++    "border": {
++      "base": "$hue.neutral.400"
++    },
++    "scrollbar": {
++      "base": "$hue.neutral.400"
++    },
++    "diff": {
++      "text": {
++        "added": "$hue.malaquita.400",
++        "removed": "$hue.cuprita.400",
++        "context": "$hue.neutral.300",
++        "hunkHeader": "$hue.azurita.300"
++      },
++      "background": {
++        "added": "#112a1c",
++        "removed": "#331918",
++        "context": "$hue.neutral.700"
++      },
++      "highlight": {
++        "added": "#6eeeab",
++        "removed": "#fe8a88"
++      },
++      "lineNumber": {
++        "text": "$hue.neutral.300",
++        "background": {
++          "added": "#0e2318",
++          "removed": "#2c1514"
++        }
++      }
++    },
++    "syntax": {
++      "comment": "$hue.neutral.300",
++      "keyword": "$hue.cobre.400",
++      "function": "$hue.turquesa.400",
++      "variable": "$hue.neutral.100",
++      "string": "$hue.malaquita.400",
++      "number": "$hue.pirita.400",
++      "type": "$hue.azurita.400",
++      "operator": "$hue.turquesa.200",
++      "punctuation": "$hue.neutral.200"
++    },
++    "markdown": {
++      "text": "$hue.neutral.100",
++      "heading": "$hue.turquesa.400",
++      "link": "$hue.azurita.400",
++      "linkText": "$hue.azurita.400",
++      "code": "$hue.cobre.400",
++      "blockQuote": "$hue.neutral.200",
++      "emphasis": "$hue.pirita.400",
++      "strong": "$hue.neutral.100",
++      "horizontalRule": "$hue.neutral.400",
++      "listItem": "$hue.turquesa.300",
++      "listEnumeration": "$hue.turquesa.300",
++      "image": "$hue.azurita.400",
++      "imageText": "$hue.azurita.400",
++      "codeBlock": "$hue.neutral.100"
++    },
++    "@dialog": {
++      "background": {
++        "base": "$background.raised.base",
++        "action": {
++          "primary": {
++            "$hovered": "$background.raised.max"
++          },
++          "secondary": {
++            "$hovered": "$background.raised.max"
++          }
++        }
++      },
++      "@footer": {
++        "text": {
++          "muted": "$hue.neutral.200"
++        }
++      }
++    }
++  },
++  "light": {
++    "hue": {
++      "roca": {
++        "100": "#121f23",
++        "200": "#415054",
++        "300": "#57666a",
++        "400": "#a8b4b7",
++        "500": "#d1dbde",
++        "600": "#dee6e9",
++        "700": "#e8eff1",
++        "800": "#f0f5f7",
++        "900": "#f8fbfc"
++      },
++      "turquesa": {
++        "100": "#02242a",
++        "200": "#3d5e65",
++        "300": "#70939a",
++        "400": "#057080",
++        "500": "#a2d1da",
++        "600": "#c4e3ea",
++        "700": "#ddeff3",
++        "800": "#eef7f9",
++        "900": "#f8fcfd"
++      },
++      "cobre": {
++        "100": "#311808",
++        "200": "#6e5040",
++        "300": "#a58472",
++        "400": "#9e511e",
++        "500": "#e8bda5",
++        "600": "#f4d5c5",
++        "700": "#f9e7dd",
++        "800": "#fcf3ee",
++        "900": "#fefaf8"
++      },
++      "malaquita": {
++        "100": "#072614",
++        "200": "#41614c",
++        "300": "#74967f",
++        "400": "#027743",
++        "500": "#a8d4b6",
++        "600": "#c7e5d0",
++        "700": "#dff0e4",
++        "800": "#eff8f1",
++        "900": "#f9fcfa"
++      },
++      "pirita": {
++        "100": "#281d05",
++        "200": "#63563d",
++        "300": "#988b6f",
++        "400": "#846305",
++        "500": "#d7c5a1",
++        "600": "#e7dbc2",
++        "700": "#f2eadc",
++        "800": "#f8f5ed",
++        "900": "#fcfbf8"
++      },
++      "azurita": {
++        "100": "#091f3b",
++        "200": "#415a79",
++        "300": "#748eb1",
++        "400": "#1762b6",
++        "500": "#a7caf8",
++        "600": "#c6dffe",
++        "700": "#dfedfe",
++        "800": "#eff6fe",
++        "900": "#f9fbfe"
++      },
++      "cuprita": {
++        "100": "#3c0b0b",
++        "200": "#7d4642",
++        "300": "#b67a75",
++        "400": "#c92f33",
++        "500": "#feb0a9",
++        "600": "#ffcfca",
++        "700": "#ffe4e1",
++        "800": "#fef2f1",
++        "900": "#fffaf9"
++      },
++      "accent": "$hue.turquesa",
++      "interactive": "$hue.turquesa",
++      "neutral": "$hue.roca"
++    },
++    "diff": {
++      "background": {
++        "added": "#d3f3dd",
++        "removed": "#fee0dd",
++        "context": "$hue.neutral.700"
++      },
++      "highlight": {
++        "added": "#029957",
++        "removed": "#de3b3d"
++      },
++      "lineNumber": {
++        "text": "$hue.neutral.300",
++        "background": {
++          "added": "#c2e9ce",
++          "removed": "#fcd0cc"
++        }
++      }
++    },
++    "@dialog": {
++      "background": {
++        "base": "$hue.neutral.800",
++        "raised": {
++          "high": "$hue.neutral.700"
++        },
++        "action": {
++          "primary": {
++            "$hovered": "$hue.neutral.600"
++          },
++          "secondary": {
++            "$hovered": "$hue.neutral.600"
++          }
++        }
++      }
++    }
++  },
++  "dark": {
++    "hue": {
++      "roca": {
++        "100": "#e9f0f2",
++        "200": "#b4c0c3",
++        "300": "#8b9ca0",
++        "400": "#425357",
++        "500": "#2a3a3d",
++        "600": "#1d2c2f",
++        "700": "#132023",
++        "800": "#0c181b",
++        "900": "#081215"
++      },
++      "turquesa": {
++        "100": "#d7f5f8",
++        "200": "#93c9cf",
++        "300": "#68959b",
++        "400": "#28cbda",
++        "500": "#047a84",
++        "600": "#00494f",
++        "700": "#002f34",
++        "800": "#001f23",
++        "900": "#031416"
++      },
++      "cobre": {
++        "100": "#fdeade",
++        "200": "#d7b6a1",
++        "300": "#a18674",
++        "400": "#e8a272",
++        "500": "#8f5f3e",
++        "600": "#563823",
++        "700": "#392314",
++        "800": "#26170c",
++        "900": "#180e08"
++      },
++      "malaquita": {
++        "100": "#dcf6e6",
++        "200": "#9ccbae",
++        "300": "#70977f",
++        "400": "#63d99b",
++        "500": "#297e54",
++        "600": "#154b31",
++        "700": "#0a311e",
++        "800": "#062013",
++        "900": "#05140c"
++      },
++      "pirita": {
++        "100": "#f5eed9",
++        "200": "#cabd98",
++        "300": "#968c6c",
++        "400": "#e9cc71",
++        "500": "#7e6a2a",
++        "600": "#4b3f16",
++        "700": "#31280b",
++        "800": "#201a06",
++        "900": "#141005"
++      },
++      "azurita": {
++        "100": "#e3f0fe",
++        "200": "#a4c1e0",
++        "300": "#768fa9",
++        "400": "#6db0f4",
++        "500": "#416f9e",
++        "600": "#24425f",
++        "700": "#152a40",
++        "800": "#0d1c2b",
++        "900": "#08111b"
++      },
++      "cuprita": {
++        "100": "#fee9e7",
++        "200": "#eaaba8",
++        "300": "#b17c7a",
++        "400": "#f46e6f",
++        "500": "#a84a4a",
++        "600": "#662a2b",
++        "700": "#44191a",
++        "800": "#2e1010",
++        "900": "#1d0a0a"
++      },
++      "accent": "$hue.turquesa",
++      "interactive": "$hue.turquesa",
++      "neutral": "$hue.roca"
++    }
++  }
++}
+diff --git a/packages/tui/src/theme/index.ts b/packages/tui/src/theme/index.ts
+index 3c0e249..efa1f80 100644
+--- a/packages/tui/src/theme/index.ts
++++ b/packages/tui/src/theme/index.ts
+@@ -9,6 +9,7 @@ import { resolveThemeColors } from "./resolve"
+ import { DEFAULT_THEMES, type Theme, type ThemeV1Json } from "./v1"
+ import opencodeClassic from "./assets/v2/opencode-classic.json" with { type: "json" }
+ import opencode from "./assets/v2/opencode.json" with { type: "json" }
++import solucode from "./assets/v2/solucode.json" with { type: "json" }
+ 
+ export { DEFAULT_THEMES, type Theme, type ThemeV1Json } from "./v1"
+ 
+@@ -24,6 +25,15 @@ type BothModes = ThemeDocument & {
+ }
+ let opencodeTheme: BothModes | undefined
+ let opencodeClassicTheme: BothModes | undefined
++let solucodeTheme: BothModes | undefined
++
++/** El tema de SOLUCODE, el que se usa por omisión. Lo genera script/tema.mjs del repositorio de SOLUCODE. */
++export const DEFAULT_THEME = "solucode"
++
++export function getSolucodeTheme() {
++  solucodeTheme ??= parseThemeDocument(solucode, "solucode") as BothModes
++  return solucodeTheme
++}
+ 
+ /** The default "opencode" theme. */
+ export function getOpenCodeTheme() {
+@@ -43,6 +53,7 @@ function listThemes(): Record<string, ThemeDocumentSource> {
+     ...DEFAULT_THEMES,
+     opencode: getOpenCodeTheme(),
+     "opencode-classic": getOpenCodeClassicTheme(),
++    solucode: getSolucodeTheme(),
+     ...customThemes,
+   }
+   return {
+diff --git a/packages/tui/src/util/presentation.ts b/packages/tui/src/util/presentation.ts
+index c7bd006..e3c06e3 100644
+--- a/packages/tui/src/util/presentation.ts
++++ b/packages/tui/src/util/presentation.ts
+@@ -1,4 +1,4 @@
+-import { logo, sigmaLine } from "../logo"
++import { sigmaLine, sigmaRows } from "../logo"
+ 
+ const reset = "\x1b[0m"
+ const bold = "\x1b[1m"
+@@ -7,18 +7,7 @@ const dim = "\x1b[90m"
+ function wordmark(pad = "") {
+   const width = process.stdout.columns ?? 80
+   if (width < 21) return [`${pad}${bold}${width < 12 ? "Σ" : "Σ SOLUCODE"}${reset}`]
+-  const draw = (line: string, fg: string, shadow: string, bg: string) =>
+-    [...line]
+-      .map((char) => {
+-        if (char === "_") return `${bg} ${reset}`
+-        if (char === "^") return `${fg}${bg}▀${reset}`
+-        if (char === "~") return `${shadow}▀${reset}`
+-        if (char === " ") return " "
+-        return `${fg}${char}${reset}`
+-      })
+-      .join("")
+-
+-  return logo.left.map((line, index) => {
++  return Array.from({ length: sigmaRows.small }, (_, index) => {
+     const sigma = sigmaLine(index)
+       .map((cell) => {
+         const color = (hex: string, background: boolean) =>
+@@ -26,10 +15,7 @@ function wordmark(pad = "") {
+         return `${cell.fg ? color(cell.fg, false) : ""}${cell.bg ? color(cell.bg, true) : ""}${cell.char}${reset}`
+       })
+       .join("")
+-    if (width < 52) return `${pad}${sigma}${index === 1 ? `  ${bold}SOLUCODE${reset}` : ""}`
+-    const left = draw(line, dim, "\x1b[38;5;235m", "\x1b[48;5;235m")
+-    const right = draw(logo.right[index] ?? "", reset, "\x1b[38;5;238m", "\x1b[48;5;238m")
+-    return `${pad}${sigma}  ${left} ${right}`
++    return `${pad}${sigma}${index === 1 ? `   ${bold}${width < 32 ? "SOLUCODE" : "S O L U C O D E"}${reset}` : ""}`
+   })
+ }
+ 
+diff --git a/packages/tui/test/context/theme.test.tsx b/packages/tui/test/context/theme.test.tsx
+index 95b9a22..6fe30cb 100644
+--- a/packages/tui/test/context/theme.test.tsx
++++ b/packages/tui/test/context/theme.test.tsx
+@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
+ import { resolveThemeDocument } from "@opencode/theme/tui"
+ import { ConfigProvider, useConfig, type Info } from "../../src/config"
+ import { ThemeProvider, useTheme, useThemes } from "../../src/context/theme"
+-import { getOpenCodeTheme, getOpenCodeClassicTheme } from "../../src/theme"
++import { getOpenCodeTheme, getOpenCodeClassicTheme, getSolucodeTheme } from "../../src/theme"
+ import { emptyThemeSource, tmpdir } from "../fixture/fixture"
+ import { TestTuiContexts } from "../fixture/tui-environment"
+ import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+@@ -111,7 +111,7 @@ test("names the new theme opencode and the previous one opencode-classic", async
+   }
+ })
+ 
+-test("removing theme or theme.name from config reverts to opencode", async () => {
++test("removing theme or theme.name from config reverts to solucode, the default", async () => {
+   await using temporary = await tmpdir()
+   let settings: Info = { theme: { name: "gruvbox", mode: "light" } }
+   let config!: ReturnType<typeof useConfig>
+@@ -149,34 +149,34 @@ test("removing theme or theme.name from config reverts to opencode", async () =>
+ 
+   try {
+     await app.renderOnce()
+-    const opencodeLight = resolveThemeDocument(getOpenCodeTheme(), "light").background.base
++    const defaultLight = resolveThemeDocument(getSolucodeTheme(), "light").background.base
+     expect(themes.selected).toBe("gruvbox")
+     expect(themes.mode()).toBe("light")
+-    expect(theme.background.base.equals(opencodeLight)).toBeFalse()
++    expect(theme.background.base.equals(defaultLight)).toBeFalse()
+ 
+-    // Removing theme.name reverts to opencode while preserving pinned mode.
++    // Removing theme.name reverts to solucode while preserving pinned mode.
+     await config.update((draft) => {
+       delete draft.theme?.name
+     })
+     await app.renderOnce()
+-    expect(themes.selected).toBe("opencode")
++    expect(themes.selected).toBe("solucode")
+     expect(themes.mode()).toBe("light")
+-    expect(theme.background.base.equals(opencodeLight)).toBeTrue()
++    expect(theme.background.base.equals(defaultLight)).toBeTrue()
+ 
+-    // Re-applying a theme and removing the entire theme block also reverts to opencode.
++    // Re-applying a theme and removing the entire theme block also reverts to solucode.
+     await config.update((draft) => {
+       draft.theme = { name: "gruvbox", mode: "light" }
+     })
+     await app.renderOnce()
+     expect(themes.selected).toBe("gruvbox")
+-    expect(theme.background.base.equals(opencodeLight)).toBeFalse()
++    expect(theme.background.base.equals(defaultLight)).toBeFalse()
+ 
+     await config.update((draft) => {
+       delete draft.theme
+     })
+     await app.renderOnce()
+-    expect(themes.selected).toBe("opencode")
+-    expect(theme.background.base.equals(opencodeLight)).toBeTrue()
++    expect(themes.selected).toBe("solucode")
++    expect(theme.background.base.equals(defaultLight)).toBeTrue()
+   } finally {
+     app.renderer.destroy()
+   }
+diff --git a/packages/tui/test/greeting.test.tsx b/packages/tui/test/greeting.test.tsx
+index 815ad8d..b966523 100644
+--- a/packages/tui/test/greeting.test.tsx
++++ b/packages/tui/test/greeting.test.tsx
+@@ -5,6 +5,7 @@ import { mkdir } from "node:fs/promises"
+ import path from "node:path"
+ import { Global } from "@opencode/util/global"
+ import { fetchGreeting, localGreeting } from "../src/component/greeting-client"
++import { splitGreeting } from "../src/component/greeting"
+ import { createEventStream, createFetch, json } from "./fixture/tui-client"
+ import { tmpdir } from "./fixture/fixture"
+ 
+@@ -140,10 +141,45 @@ async function homeFrame(input: { router: boolean }, until: (frame: string) => b
+ }
+ 
+ describe("SOLUCODE greeting on the home screen", () => {
+-  test("shows the router's phrase under the logo", async () => {
+-    const { screen, asked } = await homeFrame({ router: true }, (frame) => frame.includes(phrase))
++  test("the first sentence is the headline and the rest is the phrase of the day", () => {
++    expect(splitGreeting(phrase)).toEqual({
++      hello: "Buenas tardes, Ana.",
++      phrase: "Que la sobremesa no se note en el código.",
++    })
++    expect(splitGreeting("¿Hora de once, Ana? El pan con palta no se unta solo.")).toEqual({
++      hello: "¿Hora de once, Ana?",
++      phrase: "El pan con palta no se unta solo.",
++    })
++    expect(splitGreeting("Buenos días, Ana. Hoy compila a la primera. Quizás.")).toEqual({
++      hello: "Buenos días, Ana.",
++      phrase: "Hoy compila a la primera. Quizás.",
++    })
++    expect(splitGreeting("Buenas noches")).toEqual({ hello: "Buenas noches", phrase: undefined })
++  })
++
++  test("shows the router's greeting as the headline, with its phrase, between the name and the prompt", async () => {
++    const [hello, rest] = ["Buenas tardes, Ana.", "Que la sobremesa no se note en el código."]
++    const { screen, asked } = await homeFrame(
++      { router: true },
++      (frame) => frame.includes(hello) && frame.includes(rest),
++    )
+     expect(asked).toEqual(["Bearer llave-ana"])
+-    expect(screen.indexOf(phrase)).toBeLessThan(screen.indexOf("Demo Model"))
++    const order = ["S O L U C O D E", hello, rest, "Demo Model"].map((text) => screen.indexOf(text))
++    expect(order.every((at) => at >= 0)).toBe(true)
++    expect(order).toEqual(order.toSorted((a, b) => a - b))
++    // El emblema, el saludo y la frase comparten el borde izquierdo del texto del cuadro para escribir.
++    const lines = screen.split("\n")
++    const column = (text: string) => lines.find((line) => line.includes(text))!.indexOf(text)
++    const edge = column("Pide lo que necesites")
++    expect(edge).toBeGreaterThan(0)
++    expect(column(hello)).toBe(edge)
++    expect(column(rest)).toBe(edge)
++    const emblem = lines
++      .slice(0, lines.findIndex((line) => line.includes(hello)))
++      .flatMap((line) => (/[▀▄]/.test(line) ? [line.search(/[▀▄]/)] : []))
++    expect(emblem).toHaveLength(6)
++    expect(Math.min(...emblem)).toBe(edge)
++    expect(column("S O L U C O D E")).toBeGreaterThan(edge)
+   })
+ 
+   test("greets by the computer's clock without a key", async () => {
+diff --git a/packages/tui/test/theme/solucode.test.ts b/packages/tui/test/theme/solucode.test.ts
+new file mode 100644
+index 0000000..3285d53
+--- /dev/null
++++ b/packages/tui/test/theme/solucode.test.ts
+@@ -0,0 +1,41 @@
++import { expect, test } from "bun:test"
++import type { RGBA } from "@opentui/core"
++import { resolveThemeDocument } from "@opencode/theme/tui"
++import { allThemes, DEFAULT_THEME, getSolucodeTheme, parseTheme } from "../../src/theme"
++
++// Contraste WCAG 2 entre dos colores ya resueltos.
++function contrast(a: RGBA, b: RGBA) {
++  const luminance = (color: RGBA) => {
++    const [r, g, b] = [color.r, color.g, color.b].map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
++    return 0.2126 * r + 0.7152 * g + 0.0722 * b
++  }
++  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x)
++  return (light + 0.05) / (dark + 0.05)
++}
++
++test("solucode is registered and is the theme used without configuration", () => {
++  expect(DEFAULT_THEME).toBe("solucode")
++  expect(allThemes().solucode).toBe(getSolucodeTheme())
++})
++
++test.each(["dark", "light"] as const)("the solucode theme stays readable in %s mode", (mode) => {
++  const theme = resolveThemeDocument(parseTheme(getSolucodeTheme(), "solucode"), mode)
++  const dialog = theme.surface("dialog")
++  // El texto, lo tenue, los avisos y los colores de los agentes se leen sobre el fondo y sobre los paneles.
++  for (const surface of [theme.background.base, theme.background.raised.base, dialog.background.base]) {
++    expect(contrast(theme.text.base, surface)).toBeGreaterThanOrEqual(7)
++    expect(contrast(theme.text.muted, surface)).toBeGreaterThanOrEqual(4.5)
++    for (const kind of ["error", "warning", "success", "info"] as const)
++      expect(contrast(theme.text.feedback[kind].base, surface)).toBeGreaterThanOrEqual(4.5)
++    for (const scale of theme.categorical) expect(contrast(scale[400], surface)).toBeGreaterThanOrEqual(4.5)
++  }
++  // La fila elegida de una lista y las líneas agregadas y quitadas de un cambio.
++  expect(contrast(theme.text.base, theme.background.action.primary.focused)).toBeGreaterThanOrEqual(4.5)
++  expect(contrast(theme.text.base, theme.diff.background.added)).toBeGreaterThanOrEqual(7)
++  expect(contrast(theme.text.base, theme.diff.background.removed)).toBeGreaterThanOrEqual(7)
++  // El código: cada color de sintaxis sobre el fondo y sobre el panel de un bloque.
++  for (const token of Object.values(theme.syntax)) {
++    expect(contrast(token, theme.background.base)).toBeGreaterThanOrEqual(4.5)
++    expect(contrast(token, theme.background.raised.base)).toBeGreaterThanOrEqual(4.5)
++  }
++})
+diff --git a/packages/tui/test/util/activity.test.ts b/packages/tui/test/util/activity.test.ts
+index 78f8774..d4e0f03 100644
+--- a/packages/tui/test/util/activity.test.ts
++++ b/packages/tui/test/util/activity.test.ts
+@@ -40,7 +40,11 @@ test("activity labels use actual stage and target without exposing reasoning", (
+ 
+ test("draft edits and partial arguments never claim to be applied", () => {
+   const edit = tool("edit", { path: "a.ts", oldString: "before", newString: "after" })
+-  expect(toolPreview(edit)).toEqual({ title: "Cambio en curso · sin confirmar · a.ts", text: "- before\n+ after" })
++  expect(toolPreview(edit)).toEqual({
++    title: "Cambio en curso · sin confirmar · a.ts",
++    text: "- before\n+ after",
++    diff: true,
++  })
+   expect(toolPreview({ ...edit, state: { status: "streaming", input: '{"newString":"partial' } })).toEqual({
+     title: "Argumentos parciales · sin ejecutar",
+     text: '{"newString":"partial',
+@@ -48,6 +52,10 @@ test("draft edits and partial arguments never claim to be applied", () => {
+   })
+   expect(toolPreview(tool("write", { path: "a.ts", content: "first line" }))?.title).toContain("sin confirmar")
+   expect(toolPreview(tool("patch", { patchText: "*** Begin Patch\n+line" }))?.text).toContain("+line")
++  // Solo los cambios se colorean: los argumentos a medias y el contenido escrito no son un diff.
++  expect(toolPreview(tool("patch", { patchText: "*** Begin Patch\n+line" }))?.diff).toBe(true)
++  expect(toolPreview(tool("write", { path: "a.ts", content: "+ no es un cambio" }))?.diff).toBeUndefined()
++  expect(toolPreview({ ...edit, state: { status: "streaming", input: '{"newString":"+partial' } })?.diff).toBeUndefined()
+   expect(
+     toolPreview({ ...edit, state: { status: "error", input: {}, error: { type: "UnknownError", message: "denied" } } }),
+   ).toBeUndefined()
+diff --git a/packages/tui/test/util/presentation.test.ts b/packages/tui/test/util/presentation.test.ts
+index d8eaac0..1114098 100644
+--- a/packages/tui/test/util/presentation.test.ts
++++ b/packages/tui/test/util/presentation.test.ts
+@@ -6,6 +6,14 @@ const rows = (text: string | undefined) =>
+     .split("\n")
+     .filter((line) => line.trim() && !/[▀▄█]/.test(line))
+ 
++test("spells the name next to the emblem", () => {
++  const banner = Bun.stripANSI(epilogue({ updatedVersion: "2.0.0" }) ?? "").split("\n")
++  const name = banner.findIndex((line) => line.includes("S O L U C O D E"))
++  expect(name).toBe(1)
++  expect(banner[name]).toMatch(/[▀▄]\s+S O L U C O D E$/)
++  expect(banner.filter((line) => /[▀▄]/.test(line))).toHaveLength(4)
++})
++
+ test("prints nothing without a session or update", () => {
+   expect(epilogue({})).toBeUndefined()
+ })
