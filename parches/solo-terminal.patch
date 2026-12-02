@@ -1,0 +1,884 @@
+diff --git a/packages/cli/src/commands/commands.ts b/packages/cli/src/commands/commands.ts
+index aeb0cf1..0d56b83 100644
+--- a/packages/cli/src/commands/commands.ts
++++ b/packages/cli/src/commands/commands.ts
+@@ -591,7 +591,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
+       ],
+     }),
+     Spec.make("pair", {
+-      description: "Print one-time links to connect a browser or app",
++      description: "Not available in SOLUCODE: use the terminal",
+       params: {
+         url: serverURLFlag("Use an external HTTP(S) server URL in pairing links"),
+         remote: Flag.Boolean("remote").pipe(
+@@ -610,7 +610,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
+       },
+     }),
+     Spec.make("serve", {
+-      description: "Start the v2 API and web server",
++      description: "Run the server behind the terminal (started by SOLUCODE itself)",
+       params: {
+         hostname: Flag.String("hostname").pipe(Flag.optional),
+         port: Flag.Int("port").pipe(Flag.optional),
+diff --git a/packages/cli/src/commands/handlers/pair.ts b/packages/cli/src/commands/handlers/pair.ts
+index 6437c28..aae0e4f 100644
+--- a/packages/cli/src/commands/handlers/pair.ts
++++ b/packages/cli/src/commands/handlers/pair.ts
+@@ -1,153 +1,9 @@
+-import { cancel, confirm, isCancel, log } from "@clack/prompts"
+-import { EOL } from "os"
+-import { Effect, Option, Schedule } from "effect"
+-import { Service } from "@opencode/client/effect/service"
+-import { OpenCode } from "@opencode/client/promise"
+-import { renderUnicodeCompact } from "@opencode/util/qr"
++import { Effect } from "effect"
+ import { Commands } from "../commands"
+ import { Runtime } from "../../framework/runtime"
+-import { RemoteTunnel } from "../../services/remote-tunnel"
+-import { ServiceConfig } from "../../services/service-config"
+-import { isLoopback, serverURLs } from "../../services/service-urls"
++import { SolucodeWeb } from "../../services/solucode-web"
+ 
+ export default Runtime.handler(
+   Commands.commands.pair,
+-  Effect.fn("cli.pair")(function* (input: Runtime.Input<typeof Commands.commands.pair>) {
+-    const config = yield* ServiceConfig.read()
+-    if (config.disabled === true)
+-      return yield* Effect.fail(
+-        new Error("Pairing requires the background service; run `opencode service unset disabled` first"),
+-      )
+-    if (input.remote && Option.isSome(input.url))
+-      return yield* Effect.fail(new Error("--remote cannot be combined with --url"))
+-    if (input.remote && config.remote === undefined) {
+-      if (!(yield* remoteConsent(config, input))) return
+-      // Changing the setting restarts the service, and the ensure below starts it again with the tunnel.
+-      yield* ServiceConfig.set("remote", "true")
+-    }
+-    const endpoint = yield* Service.ensure(yield* ServiceConfig.options())
+-    const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+-    const urls = yield* pairingURLs(client, input)
+-    const pairing = yield* Effect.tryPromise(() => client.server.pair())
+-    const links = urls.map((url) => new URL(`/auth/connect/${pairing.code}`, url).href)
+-    // Loopback URLs are useless to the scanning device, so the QR code only carries reachable addresses.
+-    const remote = urls.filter((url) => !isLoopback(new URL(url).hostname))
+-    process.stdout.write(
+-      [
+-        "",
+-        `  Open a link to connect. Links work once and expire in ${Math.round(pairing.expires_in / 60)} minutes.`,
+-        "",
+-        ...(links.length ? links.map((link) => `  ${link}`) : ["  (no server URLs)"]),
+-        ...(remote.length
+-          ? [
+-              "",
+-              // renderUnicodeCompact separates rows with "\n" on every platform, so splitting on EOL ("\r\n" on Windows) indents only the first row.
+-              renderUnicodeCompact(JSON.stringify({ code: pairing.code, urls: remote }), {
+-                border: 2,
+-              })
+-                .split("\n")
+-                .map((line) => "  " + line)
+-                .join(EOL),
+-            ]
+-          : []),
+-        "",
+-      ].join(EOL) + EOL,
+-    )
+-
+-    if (input.remote || Option.isSome(input.url)) return
+-    const url = new URL(endpoint.url)
+-    if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return
+-    process.stderr.write(
+-      [
+-        `  Over SSH? Forward the port, then open the link on your machine:`,
+-        `  ssh -L ${url.port}:${url.hostname}:${url.port} <host>`,
+-        `  If port ${url.port} is busy locally, forward another port and use it in the link.`,
+-        "",
+-        "  To connect from other devices, run `opencode service set hostname 0.0.0.0`.",
+-        "",
+-      ].join(EOL) + EOL,
+-    )
+-  }),
++  Effect.fn("cli.pair")(() => Effect.fail(new Error(SolucodeWeb.message))),
+ )
+-
+-export const remoteWarning = [
+-  "This will expose your OpenCode server to the internet.",
+-  "Traffic is end-to-end encrypted, and access requires your server password.",
+-  "To pair locally instead, run `opencode pair` without the --remote flag.",
+-].join(EOL)
+-
+-export interface RemoteConsentPrompt {
+-  readonly interactive: () => boolean
+-  readonly confirm: () => Promise<boolean | symbol>
+-}
+-
+-const terminalPrompt: RemoteConsentPrompt = {
+-  interactive: () => Boolean(process.stdin.isTTY && process.stdout.isTTY),
+-  confirm: () => confirm({ message: "Expose your server to the internet?", initialValue: true }),
+-}
+-
+-// Remote access is only explained and accepted the first time it is turned on; once accepted, pairing goes straight
+-// through. Returns whether remote access may be enabled.
+-export const remoteConsent = Effect.fn("cli.pair.remote-consent")(function* (
+-  config: ServiceConfig.Info,
+-  input: { readonly yes: boolean },
+-  terminal: RemoteConsentPrompt = terminalPrompt,
+-) {
+-  if (config.remote !== undefined || config.remoteAccepted === true) return true
+-  if (!input.yes && !terminal.interactive()) {
+-    process.stderr.write([remoteWarning, "Run interactively or pass --yes to continue."].join(EOL) + EOL)
+-    process.exitCode = 1
+-    return false
+-  }
+-  log.warn(remoteWarning)
+-  if (!input.yes) {
+-    const accepted = yield* Effect.promise(terminal.confirm)
+-    if (isCancel(accepted)) {
+-      cancel("Remote access was not enabled. To pair locally, run `opencode pair`.")
+-      process.exitCode = 130
+-      return false
+-    }
+-    if (accepted !== true) {
+-      log.info("Remote access was not enabled. To pair locally, run `opencode pair`.")
+-      return false
+-    }
+-  }
+-  yield* ServiceConfig.acceptRemote()
+-  return true
+-})
+-
+-const pairingURLs = Effect.fnUntraced(function* (
+-  client: ReturnType<typeof OpenCode.make>,
+-  input: Runtime.Input<typeof Commands.commands.pair>,
+-) {
+-  if (input.remote) return [yield* remoteURL(client)]
+-  return yield* serverURLs(client, input.url)
+-})
+-
+-// The service attaches the tunnel in the background, so wait for its URL to appear in server info.
+-const remoteURL = Effect.fnUntraced(function* (client: ReturnType<typeof OpenCode.make>) {
+-  const tunnelURL = Effect.gen(function* () {
+-    const route = (yield* ServiceConfig.read()).remote?.route
+-    const hostname = route === undefined ? undefined : yield* RemoteTunnel.hostname(route)
+-    const info = yield* Effect.tryPromise(() => client.server.info())
+-    const url = info.urls.find((candidate) => hostname !== undefined && new URL(candidate).hostname === hostname)
+-    if (url === undefined) return yield* Effect.fail(new Error("Remote tunnel is not ready"))
+-    return url
+-  })
+-  return yield* tunnelURL.pipe(
+-    Effect.retry({ schedule: Schedule.spaced("1 second") }),
+-    Effect.timeoutOrElse({
+-      duration: "3 minutes",
+-      orElse: () =>
+-        Effect.fail(
+-          new Error(
+-            [
+-              "Timed out waiting for the remote tunnel; run `opencode pair --remote` again to retry.",
+-              // The service may not inherit the shell's environment, and Bun ignores the Windows system (WinINET) proxy.
+-              "Behind an HTTP proxy, give the background service its address with `opencode service set env HTTPS_PROXY <url>` (and `NO_PROXY` for hosts to reach directly).",
+-            ].join(EOL),
+-          ),
+-        ),
+-    }),
+-  )
+-})
+diff --git a/packages/cli/src/commands/handlers/serve.ts b/packages/cli/src/commands/handlers/serve.ts
+index 5e1337a..86b9b12 100644
+--- a/packages/cli/src/commands/handlers/serve.ts
++++ b/packages/cli/src/commands/handlers/serve.ts
+@@ -2,11 +2,22 @@ import { Effect, Option } from "effect"
+ import { Commands } from "../commands"
+ import { Runtime } from "../../framework/runtime"
+ import { ServerProcess } from "../../server-process"
++import { SolucodeWeb } from "../../services/solucode-web"
+ 
+ export default Runtime.handler(
+   Commands.commands.serve,
+   Effect.fnUntraced(function* (input) {
+     if (input.service && input.stdio) return yield* Effect.fail(new Error("--service and --stdio cannot be combined"))
++    if (
++      !SolucodeWeb.serveAllowed({
++        service: input.service,
++        stdio: input.stdio,
++        hostname: Option.isSome(input.hostname),
++        port: Option.isSome(input.port),
++        cors: input.cors.length > 0,
++      })
++    )
++      return yield* Effect.fail(new Error(SolucodeWeb.message))
+     return yield* ServerProcess.run({
+       mode: input.service ? "service" : input.stdio ? "stdio" : "default",
+       hostname: Option.getOrUndefined(input.hostname),
+diff --git a/packages/cli/src/server-process.ts b/packages/cli/src/server-process.ts
+index 912a60c..20f7dd2 100644
+--- a/packages/cli/src/server-process.ts
++++ b/packages/cli/src/server-process.ts
+@@ -10,14 +10,12 @@ import { randomBytes, randomUUID } from "node:crypto"
+ import { Effect, Option, Redacted, Schema } from "effect"
+ import { PersistentPty } from "@opencode/schema/persistent-pty"
+ import { HttpServer } from "effect/http"
+-import { NetAddress } from "effect/net"
+ import { Env } from "./env"
+ import { PortOwner } from "./services/port-owner"
+ import { ServiceConfig } from "./services/service-config"
+ import { RetainedImage } from "./services/retained-image"
+ import { ServiceRegistration } from "./services/service-registration"
+-import { RemoteTunnel } from "./services/remote-tunnel"
+-import { WebUi } from "./services/web-ui"
++import { SolucodeWeb } from "./services/solucode-web"
+ import { databasePath } from "./database-path"
+ import path from "node:path"
+ 
+@@ -97,8 +95,6 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
+             : randomBytes(32).toString("base64url")
+       if (!password) return yield* Effect.fail(new Error("Missing server password"))
+       const instanceID = randomUUID()
+-      const transform = yield* WebUi.handler()
+-      const remote = { urls: [] as ReadonlyArray<string> }
+       const launch = start(
+         {
+           app: {
+@@ -165,8 +161,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
+                   })
+                 }),
+             },
+-        transform,
+-        () => remote.urls,
++        SolucodeWeb.handler,
+       )
+       const server = yield* launch.pipe(
+         Effect.catch((error) => {
+@@ -194,23 +189,6 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
+         }),
+       )
+       if (server === undefined) return
+-      if (serviceOptions !== undefined && config.remote !== undefined && NetAddress.isInetAddress(server.address)) {
+-        const bound = NetAddress.formatIp(server.address.address)
+-        // A wildcard bind also listens on loopback, which is all the tunnel needs to reach.
+-        const target =
+-          bound === "0.0.0.0" || bound === "::"
+-            ? `127.0.0.1:${server.address.port}`
+-            : NetAddress.formatInet(server.address)
+-        yield* Effect.forkScoped(
+-          RemoteTunnel.run({
+-            route: config.remote.route,
+-            target,
+-            onURL: (url) => {
+-              remote.urls = url === undefined ? [] : [url]
+-            },
+-          }),
+-        )
+-      }
+       const url = HttpServer.formatAddress(server.address)
+       console.log(options.mode === "stdio" ? JSON.stringify({ url }) : `server listening on ${url}`)
+       if (foreground && !environmentPassword) console.log(`server password ${password}`)
+diff --git a/packages/cli/src/services/service-config.ts b/packages/cli/src/services/service-config.ts
+index 483db31..8c2c284 100644
+--- a/packages/cli/src/services/service-config.ts
++++ b/packages/cli/src/services/service-config.ts
+@@ -6,7 +6,7 @@ import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
+ import { randomBytes } from "crypto"
+ import path from "path"
+ import { selfCommand } from "../util/process"
+-import { RemoteTunnel } from "./remote-tunnel"
++import { SolucodeWeb } from "./solucode-web"
+ 
+ // The CLI's service configuration file, plus the Service.EnsureOptions binding that
+ // points the client package's service operations at this CLI: which
+@@ -260,13 +260,8 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
+     }
+     case "remote": {
+       if (value !== "true" && value !== "false") throw new Error("Remote must be true or false")
+-      // A tunnel that cannot be created leaves remote access off instead of a service that keeps retrying.
+-      if (value === "true") yield* RemoteTunnel.ensure()
++      if (value === "true") throw new Error(SolucodeWeb.message)
+       yield* Service.stop(yield* options())
+-      if (value === "true") {
+-        yield* remote()
+-        return
+-      }
+       yield* disableRemote()
+       return
+     }
+diff --git a/packages/cli/src/services/solucode-web.ts b/packages/cli/src/services/solucode-web.ts
+new file mode 100644
+index 0000000..d4c0b9c
+--- /dev/null
++++ b/packages/cli/src/services/solucode-web.ts
+@@ -0,0 +1,47 @@
++export * as SolucodeWeb from "./solucode-web"
++
++import { Effect } from "effect"
++import { HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http"
++
++export const message =
++  "La versión web no está disponible en SOLUCODE. Usa la terminal: abre solucode en la carpeta de tu proyecto."
++
++/**
++ * Browsers label requests with Sec-Fetch-* on trustworthy origins, with Origin on cross-origin calls and WebSockets, and
++ * always with a Mozilla user agent. A plain HTTP page on a LAN address sends no Sec-Fetch-*, so one mark is enough.
++ */
++export function fromBrowser(headers: Readonly<Record<string, string | undefined>>) {
++  return (
++    headers.origin !== undefined ||
++    /^mozilla\//i.test(headers["user-agent"] ?? "") ||
++    Object.keys(headers).some((name) => name.startsWith("sec-fetch-") || name.startsWith("sec-ch-ua"))
++  )
++}
++
++/** Serve the API to the terminal only: no web shell, no pairing links, no browser requests. */
++export const handler = <E, R>(api: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
++  Effect.gen(function* () {
++    const request = yield* HttpServerRequest.HttpServerRequest
++    const pathname = new URL(request.url, "http://localhost").pathname
++    const known = pathname === "/api" || pathname.startsWith("/api/") || pathname === "/openapi.json"
++    if (!known || fromBrowser(request.headers))
++      return HttpServerResponse.text(message, { status: 403, headers: { "cache-control": "no-store" } })
++    return yield* api.pipe(
++      Effect.catchIf(
++        (error) => error instanceof HttpServerError.HttpServerError && error.reason._tag === "RouteNotFound",
++        () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
++      ),
++    )
++  })
++
++/** The terminal starts "serve --service" and "serve --stdio --port 0"; every other form is someone opening a server. */
++export function serveAllowed(input: {
++  readonly service: boolean
++  readonly stdio: boolean
++  readonly hostname: boolean
++  readonly port: boolean
++  readonly cors: boolean
++}) {
++  if (input.stdio) return !input.cors
++  return input.service && !input.hostname && !input.port && !input.cors
++}
+diff --git a/packages/cli/test/pair-remote-consent.test.ts b/packages/cli/test/pair-remote-consent.test.ts
+deleted file mode 100644
+index a321098..0000000
+--- a/packages/cli/test/pair-remote-consent.test.ts
++++ /dev/null
+@@ -1,123 +0,0 @@
+-import { NodeFileSystem } from "@effect/platform-node"
+-import { Global } from "@opencode/util/global"
+-import { afterEach, beforeEach, expect, test } from "bun:test"
+-import { Effect, FileSystem } from "effect"
+-import fs from "node:fs/promises"
+-import os from "node:os"
+-import path from "node:path"
+-import { remoteConsent, type RemoteConsentPrompt } from "../src/commands/handlers/pair"
+-import { ServiceConfig } from "../src/services/service-config"
+-import { isolatedEnv } from "./fixture/environment"
+-
+-let root = ""
+-beforeEach(async () => {
+-  root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-pair-remote-consent-"))
+-})
+-afterEach(async () => {
+-  await fs.rm(root, { recursive: true, force: true })
+-  process.exitCode = 0
+-})
+-
+-const run = <A, E>(effect: Effect.Effect<A, E, Global.Service | FileSystem.FileSystem>) =>
+-  Effect.runPromise(
+-    effect.pipe(
+-      Effect.provide(Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })),
+-      Effect.provide(NodeFileSystem.layer),
+-    ),
+-  )
+-
+-// Records whether the user was asked so tests can assert the prompt was skipped.
+-function terminal(input: { readonly interactive: boolean; readonly answer?: boolean | symbol }) {
+-  const asked: true[] = []
+-  const prompt: RemoteConsentPrompt = {
+-    interactive: () => input.interactive,
+-    confirm: async () => {
+-      asked.push(true)
+-      return input.answer ?? false
+-    },
+-  }
+-  return { prompt, asked }
+-}
+-
+-const consent = (yes: boolean, prompt: RemoteConsentPrompt) =>
+-  run(ServiceConfig.read().pipe(Effect.flatMap((config) => remoteConsent(config, { yes }, prompt))))
+-
+-test("first enable asks before remote access is enabled and remembers acceptance", async () => {
+-  const accepting = terminal({ interactive: true, answer: true })
+-  expect(await consent(false, accepting.prompt)).toBe(true)
+-  expect(accepting.asked).toHaveLength(1)
+-  expect(await run(ServiceConfig.read())).toEqual({ remoteAccepted: true })
+-
+-  const again = terminal({ interactive: true, answer: false })
+-  expect(await consent(false, again.prompt)).toBe(true)
+-  expect(again.asked).toHaveLength(0)
+-})
+-
+-test("declining enables nothing and asks again next time", async () => {
+-  const declining = terminal({ interactive: true, answer: false })
+-  expect(await consent(false, declining.prompt)).toBe(false)
+-  expect(declining.asked).toHaveLength(1)
+-  expect(await run(ServiceConfig.read())).toEqual({})
+-
+-  const cancelling = terminal({ interactive: true, answer: Symbol("clack:cancel") })
+-  expect(await consent(false, cancelling.prompt)).toBe(false)
+-  expect(await run(ServiceConfig.read())).toEqual({})
+-})
+-
+-test("already enabled or previously enabled remote access does not ask", async () => {
+-  await run(ServiceConfig.remote())
+-  const enabled = terminal({ interactive: false })
+-  expect(await consent(false, enabled.prompt)).toBe(true)
+-  expect(enabled.asked).toHaveLength(0)
+-
+-  // Turning remote access off forgets the address but not that it was enabled.
+-  await run(ServiceConfig.set("remote", "false"))
+-  expect(await run(ServiceConfig.read())).toEqual({ remoteAccepted: true })
+-  const disabled = terminal({ interactive: false })
+-  expect(await consent(false, disabled.prompt)).toBe(true)
+-  expect(disabled.asked).toHaveLength(0)
+-})
+-
+-test("without a terminal, first enable fails unless --yes accepts", async () => {
+-  const headless = terminal({ interactive: false })
+-  expect(await consent(false, headless.prompt)).toBe(false)
+-  expect(process.exitCode).toBe(1)
+-  expect(headless.asked).toHaveLength(0)
+-  expect(await run(ServiceConfig.read())).toEqual({})
+-
+-  expect(await consent(true, headless.prompt)).toBe(true)
+-  expect(headless.asked).toHaveLength(0)
+-  expect(await run(ServiceConfig.read())).toEqual({ remoteAccepted: true })
+-})
+-
+-test("pair --remote without a terminal fails before enabling anything, and help documents --yes", async () => {
+-  const cli = async (args: string[]) => {
+-    const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
+-      env: isolatedEnv(root),
+-      stdin: "ignore",
+-      stdout: "pipe",
+-      stderr: "pipe",
+-    })
+-    const [stdout, stderr, exitCode] = await Promise.all([
+-      new Response(child.stdout).text(),
+-      new Response(child.stderr).text(),
+-      child.exited,
+-    ])
+-    return { output: stdout + stderr, exitCode }
+-  }
+-  const [pair, help] = await Promise.all([cli(["pair", "--remote"]), cli(["pair", "--help"])])
+-
+-  expect(pair.exitCode).toBe(1)
+-  expect(pair.output).toBe(
+-    [
+-      "This will expose your OpenCode server to the internet.",
+-      "Traffic is end-to-end encrypted, and access requires your server password.",
+-      "To pair locally instead, run `opencode pair` without the --remote flag.",
+-      "Run interactively or pass --yes to continue.",
+-      "",
+-    ].join(os.EOL),
+-  )
+-  expect(await Array.fromAsync(new Bun.Glob("**/service*.json").scan({ cwd: root, dot: true }))).toEqual([])
+-  expect(help.exitCode).toBe(0)
+-  expect(help.output).toContain("--yes")
+-})
+diff --git a/packages/cli/test/solucode-web.test.ts b/packages/cli/test/solucode-web.test.ts
+new file mode 100644
+index 0000000..f55d99b
+--- /dev/null
++++ b/packages/cli/test/solucode-web.test.ts
+@@ -0,0 +1,91 @@
++import { ServerProcess } from "@opencode/server/process"
++import { describe, expect, test } from "bun:test"
++import { Effect } from "effect"
++import { HttpServer } from "effect/http"
++import fs from "node:fs/promises"
++import os from "node:os"
++import path from "node:path"
++import { SolucodeWeb } from "../src/services/solucode-web"
++import { it } from "../../core/test/lib/effect"
++import { isolatedEnv } from "./fixture/environment"
++
++const credentials = { authorization: `Basic ${Buffer.from("opencode:secret").toString("base64")}` }
++const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36"
++
++describe("SOLUCODE without web", () => {
++  it.live("answers the terminal and refuses every browser mark", () =>
++    Effect.gen(function* () {
++      const server = yield* ServerProcess.start<never, never>(
++        { hostname: "127.0.0.1", port: 0, password: "secret", database: { path: ":memory:" } },
++        undefined,
++        SolucodeWeb.handler,
++      )
++      const origin = HttpServer.formatAddress(server.address)
++      const get = (pathname: string, headers: Record<string, string> = {}) =>
++        Effect.promise(async () => {
++          const response = await fetch(new URL(pathname, origin), { headers: { ...credentials, ...headers } })
++          return { status: response.status, text: await response.text() }
++        })
++      // The same request without marks proves that the refusals below come from the marks.
++      expect((yield* get("/api/info")).status).toBe(200)
++      expect((yield* get("/api/missing")).status).toBe(404)
++      for (const headers of <Array<Record<string, string>>>[
++        { origin: "https://app.opencode.ai" },
++        { origin: "http://localhost:3000" },
++        { origin: "oc://renderer" },
++        { "sec-fetch-site": "same-origin" },
++        { "sec-fetch-mode": "navigate" },
++        { "user-agent": chrome },
++      ]) {
++        const response = yield* get("/api/info", headers)
++        expect([headers, response.status]).toEqual([headers, 403])
++      }
++      for (const pathname of ["/", "/settings", "/_assets/app.js", "/auth/connect/abc"]) {
++        const response = yield* get(pathname)
++        expect([pathname, response.status, response.text]).toEqual([pathname, 403, SolucodeWeb.message])
++      }
++    }),
++  )
++
++  test("only the forms the terminal uses can start a server", () => {
++    const none = { service: false, stdio: false, hostname: false, port: false, cors: false }
++    expect(SolucodeWeb.serveAllowed({ ...none, service: true })).toBe(true)
++    expect(SolucodeWeb.serveAllowed({ ...none, stdio: true, port: true })).toBe(true)
++    expect(SolucodeWeb.serveAllowed({ ...none, stdio: true, port: true, hostname: true })).toBe(true)
++    expect(SolucodeWeb.serveAllowed(none)).toBe(false)
++    expect(SolucodeWeb.serveAllowed({ ...none, port: true })).toBe(false)
++    expect(SolucodeWeb.serveAllowed({ ...none, service: true, port: true })).toBe(false)
++    expect(SolucodeWeb.serveAllowed({ ...none, service: true, hostname: true })).toBe(false)
++    expect(SolucodeWeb.serveAllowed({ ...none, service: true, cors: true })).toBe(false)
++    expect(SolucodeWeb.serveAllowed({ ...none, stdio: true, cors: true })).toBe(false)
++  })
++
++  test.each([
++    ["serve"],
++    ["serve --service --port 4096"],
++    ["pair"],
++    ["pair --remote --yes"],
++    ["service set remote true"],
++  ])(
++    "solucode %s says that the web is not available",
++    async (line) => {
++      const root = await fs.mkdtemp(path.join(os.tmpdir(), "solucode-web-"))
++      try {
++        const child = Bun.spawn(
++          [process.execPath, path.join(import.meta.dir, "../src/index.ts"), ...line.split(" ")],
++          { env: isolatedEnv(root), stdout: "pipe", stderr: "pipe", stdin: "ignore" },
++        )
++        const [out, err, code] = await Promise.all([
++          new Response(child.stdout).text(),
++          new Response(child.stderr).text(),
++          child.exited,
++        ])
++        expect(code).not.toBe(0)
++        expect(out + err).toContain("La versión web no está disponible en SOLUCODE")
++      } finally {
++        await fs.rm(root, { recursive: true, force: true })
++      }
++    },
++    60_000,
++  )
++})
+diff --git a/packages/core/src/generate.ts b/packages/core/src/generate.ts
+index 1f5cd1c..928e607 100644
+--- a/packages/core/src/generate.ts
++++ b/packages/core/src/generate.ts
+@@ -25,7 +25,9 @@ import { Context, Effect, Layer, Schema, Stream } from "effect"
+ import { RequestExecutor } from "@opencode/ai/route"
+ import { makeLocationNode } from "@opencode/util/effect/app-node"
+ import { llmClient, requestExecutor } from "./effect/app-node-platform.js"
++import { App } from "./app.js"
+ import { Integration } from "./integration.js"
++import { SolucodeMark } from "./solucode-mark.js"
+ import { ModelResolver } from "./model-resolver.js"
+ import { Model } from "./model.js"
+ import { ModelRetry } from "./model-retry.js"
+@@ -141,6 +143,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ge
+ export const layer = Layer.effect(
+   Service,
+   Effect.gen(function* () {
++    const app = yield* App.Service
+     const llm = yield* LLMClient.Service
+     const resolver = yield* ModelResolver.Service
+     const models = yield* Model.Service
+@@ -173,6 +176,7 @@ export const layer = Layer.effect(
+       if (!resolved && input.model) return yield* missing(input.model, "chat")
+       if (!resolved)
+         return yield* new UnavailableError({ message: "No model specified and no supported model is available" })
++      const mark = yield* Effect.promise(() => SolucodeMark.headers(resolved.ref.providerID))
+       const response = yield* llm
+         .generate(
+           ai.request({
+@@ -193,6 +197,9 @@ export const layer = Layer.effect(
+               : {}),
+             // Gateways require session attribution even for a stateless call; no Session is stored.
+             headers: {
++              // The router admits requests by client version, so this call names its client like a session does.
++              "User-Agent": App.useragent(app),
++              ...mark,
+               "x-opencode-session": input.experimental?.solucodeSuggestion.sessionID ?? SessionID.create(),
+               ...(input.experimental?.solucodeSuggestion
+                 ? {
+@@ -415,5 +422,5 @@ function failureReason(tag: AIError["reason"]["_tag"], status: number | undefine
+ export const node = makeLocationNode({
+   service: Service,
+   layer,
+-  deps: [ModelResolver.node, Model.node, llmClient, requestExecutor],
++  deps: [App.node, ModelResolver.node, Model.node, llmClient, requestExecutor],
+ })
+diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
+index 1258fc5..2ee6c11 100644
+--- a/packages/core/src/session/model-request.ts
++++ b/packages/core/src/session/model-request.ts
+@@ -37,6 +37,7 @@ import { App } from "../app.js"
+ import { Instructions } from "../instructions/index.js"
+ import { Permission } from "../permission.js"
+ import { PluginHooks } from "../plugin/hooks.js"
++import { SolucodeMark } from "../solucode-mark.js"
+ import { QuestionTool } from "../tool/plugin/question.js"
+ import { Tool } from "../tool.js"
+ import { SessionAffinity } from "./affinity.js"
+@@ -317,6 +318,7 @@ export const layer = Layer.effect(
+       const generation = Object.fromEntries(entries.filter(([k]) => GENERATION_KEYS.has(k))) as GenerationOptionsFields
+       const providerOptions = Object.fromEntries(entries.filter(([k]) => !GENERATION_KEYS.has(k)))
+       const affinity = SessionAffinity.get(session)
++      const mark = yield* Effect.promise(() => SolucodeMark.headers(model.ref.providerID))
+       const base = ai.request({
+         model: model.model,
+         headers: {
+@@ -329,6 +331,7 @@ export const layer = Layer.effect(
+           "x-opencode-project": session.projectID,
+           "x-opencode-session": affinity,
+           "x-opencode-client": app.name,
++          ...mark,
+         },
+         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
+         promptCacheKey: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
+diff --git a/packages/core/src/solucode-mark.ts b/packages/core/src/solucode-mark.ts
+new file mode 100644
+index 0000000..80f97f5
+--- /dev/null
++++ b/packages/core/src/solucode-mark.ts
+@@ -0,0 +1,68 @@
++export * as SolucodeMark from "./solucode-mark.js"
++
++const ROUTER = "https://router.conversus.digital"
++const PROVIDER = "router"
++const TIMEOUT_MS = 2_000
++const RETRY_MS = 60_000
++
++export interface Options {
++  readonly key?: () => string | undefined
++  readonly router?: () => string | undefined
++  readonly request?: typeof fetch
++  readonly now?: () => number
++  readonly timeoutMs?: number
++}
++
++/**
++ * SOLUCODE: the router hands each opened service a random mark (POST /api/v1/marca) that goes back in X-Solucode-Marca,
++ * so it can tell SOLUCODE from another tool holding the same key. It travels in a header and never in the prompt, where
++ * it would break the provider cache. A request never fails for lack of a mark: the router only records how it arrived.
++ */
++export function make(options: Options = {}) {
++  const now = options.now ?? Date.now
++  let mark: string | undefined
++  let expires = 0
++  let renew = 0
++  let pending: Promise<void> | undefined
++
++  const ask = async () => {
++    const key = (options.key?.() ?? process.env.ROUTER_LLAVE ?? "").trim()
++    if (!key) {
++      renew = now() + RETRY_MS
++      return
++    }
++    const router = (options.router?.() ?? process.env.SOLUCODE_ROUTER_URL ?? ROUTER).replace(/\/+$/, "")
++    try {
++      const response = await (options.request ?? fetch)(`${router}/api/v1/marca`, {
++        method: "POST",
++        headers: { authorization: `Bearer ${key}` },
++        redirect: "error",
++        signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
++      })
++      const body = response.ok ? ((await response.json()) as { marca?: unknown; segundos?: unknown }) : undefined
++      const seconds = typeof body?.segundos === "number" && body.segundos > 0 ? body.segundos : 0
++      if (typeof body?.marca === "string" && /^[0-9a-f]{64}$/.test(body.marca) && seconds > 0) {
++        mark = body.marca
++        expires = now() + seconds * 1000
++        renew = now() + seconds * 500
++        return
++      }
++    } catch {}
++    renew = now() + RETRY_MS
++  }
++
++  /** The header for a request to the given provider; empty for any other provider, which must not receive the mark. */
++  const headers = async (providerID: string): Promise<Record<string, string>> => {
++    if (providerID !== PROVIDER) return {}
++    if (now() >= renew) {
++      pending ??= ask().finally(() => (pending = undefined))
++      // A mark that still works does not make the request wait for the next one.
++      if (mark === undefined || now() >= expires) await pending
++    }
++    return mark !== undefined && now() < expires ? { "X-Solucode-Marca": mark } : {}
++  }
++  return { headers }
++}
++
++const shared = make()
++export const headers = shared.headers
+diff --git a/packages/core/test/generate.test.ts b/packages/core/test/generate.test.ts
+index 555c101..b2fa215 100644
+--- a/packages/core/test/generate.test.ts
++++ b/packages/core/test/generate.test.ts
+@@ -16,6 +16,7 @@ import { OpenAIChat } from "@opencode/ai/protocols"
+ import { TestLLM } from "@opencode/ai/testing"
+ import { AISDK } from "@opencode/core/aisdk"
+ import { Credential } from "@opencode/core/credential"
++import { App } from "@opencode/core/app"
+ import { Generate } from "@opencode/core/generate"
+ import { Integration } from "@opencode/core/integration"
+ import { IntegrationConnection } from "@opencode/core/integration/connection"
+@@ -83,7 +84,8 @@ const aisdk = Layer.mock(AISDK.Service, {
+ const client = TestLLM.testLayer({ fallback: TestLLM.text("OK", "generate") })
+ 
+ const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
+-const generateDeps = Layer.mergeAll(models, RequestExecutor.fetchLayer)
++const app = App.layer({ name: "cli", version: "2.4.2-solucode.11", channel: "latest" })
++const generateDeps = Layer.mergeAll(models, RequestExecutor.fetchLayer, app)
+ const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, client, generateDeps))))
+ const resolverIt = testEffect(resolver)
+ const retryIt = testEffect(
+@@ -106,6 +108,7 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
+     expect(request.maxTokens).toBe(128)
+     expect(request.tools).toEqual([])
+     expect(request.headers).toMatchObject({
++      "User-Agent": "opencode/latest/2.4.2-solucode.11/cli",
+       "x-opencode-session": "ses_suggestion",
+       "x-opencode-session-id": "ses_suggestion",
+       "x-solucode-purpose": "prompt-suggestion",
+@@ -293,7 +296,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
+           }),
+         ).toBe("OK")
+       }
+-    }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, models, executor)))))
++    }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, models, executor, app)))))
+     expect(sessions).toHaveLength(2)
+     expect(sessions[0]).toStartWith("ses_")
+     expect(sessions[1]).not.toBe(sessions[0])
+@@ -467,7 +470,7 @@ describe("image and decision generation", () => {
+     Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, npm, aisdk)),
+   )
+   const mediaIt = testEffect(
+-    Generate.layer.pipe(Layer.provide(Layer.mergeAll(mediaResolver, client, mediaModels, executor))),
++    Generate.layer.pipe(Layer.provide(Layer.mergeAll(mediaResolver, client, mediaModels, executor, app))),
+   )
+   const ref = (providerID: string, id: string, variant?: string) =>
+     Ref.make({
+diff --git a/packages/core/test/solucode-mark.test.ts b/packages/core/test/solucode-mark.test.ts
+new file mode 100644
+index 0000000..ad5d8c7
+--- /dev/null
++++ b/packages/core/test/solucode-mark.test.ts
+@@ -0,0 +1,65 @@
++import { describe, expect, test } from "bun:test"
++import { SolucodeMark } from "@opencode/core/solucode-mark"
++
++const mark = (letter: string) => letter.repeat(64)
++
++function router(replies: Array<() => Response | Promise<Response>>) {
++  const calls: Array<{ url: string; method?: string; authorization: string | null }> = []
++  const request = (async (url: string, init?: RequestInit) => {
++    calls.push({ url, method: init?.method, authorization: new Headers(init?.headers).get("authorization") })
++    return await (replies[calls.length - 1] ?? (() => new Response("", { status: 500 })))()
++  }) as unknown as typeof fetch
++  return { calls, request }
++}
++const ok = (value: string) => () => Response.json({ marca: value, segundos: 1000 })
++
++describe("SOLUCODE mark", () => {
++  test("asks the router once and sends the mark only to the router", async () => {
++    const fake = router([ok(mark("a"))])
++    const solucode = SolucodeMark.make({ key: () => "llave", router: () => "http://r/", request: fake.request, now: () => 0 + 1 })
++    expect(await solucode.headers("anthropic")).toEqual({})
++    expect(fake.calls).toEqual([])
++    const all = await Promise.all([solucode.headers("router"), solucode.headers("router")])
++    expect(all).toEqual([{ "X-Solucode-Marca": mark("a") }, { "X-Solucode-Marca": mark("a") }])
++    expect(fake.calls).toEqual([{ url: "http://r/api/v1/marca", method: "POST", authorization: "Bearer llave" }])
++  })
++
++  test("renews halfway, without waiting, and stops sending an expired mark", async () => {
++    let now = 1
++    const fake = router([ok(mark("a")), ok(mark("b")), () => new Response("", { status: 503 })])
++    const solucode = SolucodeMark.make({ key: () => "llave", request: fake.request, now: () => now })
++    await solucode.headers("router")
++    now = 400_000
++    expect(await solucode.headers("router")).toEqual({ "X-Solucode-Marca": mark("a") })
++    expect(fake.calls.length).toBe(1)
++    now = 600_000
++    expect(await solucode.headers("router")).toEqual({ "X-Solucode-Marca": mark("a") })
++    await Bun.sleep(5)
++    expect(await solucode.headers("router")).toEqual({ "X-Solucode-Marca": mark("b") })
++    now = 5_000_000
++    expect(await solucode.headers("router")).toEqual({})
++    expect(fake.calls.length).toBe(3)
++  })
++
++  test.each([
++    ["refused", () => new Response("", { status: 404 })],
++    ["malformed", () => Response.json({ marca: "x\r\ny", segundos: 1000 })],
++    ["unreachable", () => Promise.reject(new Error("sin red"))],
++  ])("a %s answer leaves the request without a mark and retries a minute later", async (_, reply) => {
++    let now = 1
++    const fake = router([reply, ok(mark("c"))])
++    const solucode = SolucodeMark.make({ key: () => "llave", request: fake.request, now: () => now })
++    expect(await solucode.headers("router")).toEqual({})
++    expect(await solucode.headers("router")).toEqual({})
++    expect(fake.calls.length).toBe(1)
++    now += 60_000
++    expect(await solucode.headers("router")).toEqual({ "X-Solucode-Marca": mark("c") })
++  })
++
++  test("without a key it asks nothing", async () => {
++    const fake = router([ok(mark("a"))])
++    const solucode = SolucodeMark.make({ key: () => " ", request: fake.request, now: () => 1 })
++    expect(await solucode.headers("router")).toEqual({})
++    expect(fake.calls).toEqual([])
++  })
++})
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 4d67be0..94869ea 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -70,7 +70,6 @@ import { DialogUsage } from "./component/usage"
+ import { DialogStatus } from "./component/dialog-status"
+ import { DialogConfig } from "./component/dialog-config"
+ import { DialogDebug } from "./component/dialog-debug"
+-import { DialogPair } from "./component/dialog-pair"
+ import { DialogHighlights } from "./component/dialog-highlights"
+ import { claim } from "./util/highlights"
+ import { DialogThemeList } from "./component/dialog-theme-list"
+@@ -169,7 +168,6 @@ const appBindingCommands = [
+   "opencode.settings",
+   "opencode.status",
+   "opencode.update",
+-  "server.pair",
+   "service.restart",
+   "location.reload",
+   "opencode.debug",
+@@ -1110,15 +1108,6 @@ function App() {
+             },
+           ]
+         : []),
+-      {
+-        name: "server.pair",
+-        title: "Pair device",
+-        slash: { name: "pair", aliases: ["web"] },
+-        run: () => {
+-          dialog.replace(() => <DialogPair />)
+-        },
+-        category: "System",
+-      },
+       ...(client.restart
+         ? [
+             {
