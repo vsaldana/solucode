@@ -1,0 +1,78 @@
+diff --git a/packages/cli/src/services/solucode-service.ts b/packages/cli/src/services/solucode-service.ts
+index 9e016f4..41082b3 100644
+--- a/packages/cli/src/services/solucode-service.ts
++++ b/packages/cli/src/services/solucode-service.ts
+@@ -34,15 +34,21 @@ export const lock = <A, E, R>(file: string, effect: Effect.Effect<A, E, R>) =>
+     }),
+   )
+ 
+-/** Inspect native processes only on a version mismatch, including clients from releases without lease files. */
+-export async function otherClients() {
+-  const script = `$ErrorActionPreference = 'Stop'
++/**
++ * opencode-pty.exe is the daemon behind persistent terminals, not a client: the service starts it and, when replaced,
++ * hands it to the next one (pty-handoff). Counting it would keep an old service for as long as the daemon runs.
++ */
++export const clientsScript = `$ErrorActionPreference = 'Stop'
+ $clients = @(Get-CimInstance Win32_Process -Filter "Name = 'solucode.exe' OR Name = 'opencode.exe' OR Name LIKE 'opencode-%'" | Where-Object {
+   $_.ProcessId -ne [int]$env:SOLUCODE_UPDATE_PID -and
++  $_.Name -ne 'opencode-pty.exe' -and
+   (!$_.CommandLine -or $_.CommandLine -notmatch '\\bserve\\s+--service\\b')
+ })
+ if ($clients.Count -gt 0) { 'busy' } else { 'idle' }`
+-  const child = Bun.spawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], {
++
++/** Inspect native processes only on a version mismatch, including clients from releases without lease files. */
++export async function otherClients() {
++  const child = Bun.spawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", clientsScript], {
+     windowsHide: true,
+     env: { ...process.env, SOLUCODE_UPDATE_PID: String(process.pid) },
+     stdout: "pipe",
+diff --git a/packages/cli/test/solucode-service.test.ts b/packages/cli/test/solucode-service.test.ts
+index b7ed92a..bc6b0bc 100644
+--- a/packages/cli/test/solucode-service.test.ts
++++ b/packages/cli/test/solucode-service.test.ts
+@@ -44,6 +44,43 @@ test("service attachments retry a contended lock and a waiting client can cancel
+   }
+ })
+ 
++// The real script runs over a fixed process list: a function named like the cmdlet takes its place.
++test.skipIf(process.platform !== "win32").each([
++  ["nothing else", [], "idle"],
++  ["the terminal daemon", [["opencode-pty.exe", "opencode-pty.exe daemon --runtime-dir x --name y"]], "idle"],
++  ["the service", [["solucode.exe", "solucode.exe serve --service"]], "idle"],
++  ["another window", [["solucode.exe", "solucode.exe"]], "busy"],
++  [
++    "another window besides the terminal daemon",
++    [
++      ["opencode-pty.exe", "opencode-pty.exe daemon"],
++      ["solucode.exe", "solucode.exe run hola"],
++    ],
++    "busy",
++  ],
++  ["a retained image in use", [["opencode-1234-abcd.exe", "opencode-1234-abcd.exe"]], "busy"],
++  ["a process without a readable command line", [["solucode.exe", ""]], "busy"],
++] as const)("renewing the service with %s is %#", (_, processes, expected) => {
++  const list = processes
++    .map(
++      ([name, line], index) =>
++        `[pscustomobject]@{ ProcessId = ${index + 100}; Name = '${name}'; CommandLine = '${line}' }`,
++    )
++    .join("; ")
++  const result = Bun.spawnSync(
++    [
++      "powershell.exe",
++      "-NoProfile",
++      "-NonInteractive",
++      "-Command",
++      `function Get-CimInstance { ${list} }; ${SolucodeService.clientsScript}`,
++    ],
++    { windowsHide: true, env: { ...process.env, SOLUCODE_UPDATE_PID: "1" } },
++  )
++  expect(result.stderr.toString()).toBe("")
++  expect(result.stdout.toString().trim()).toBe(expected)
++})
++
+ test("a reopened client keeps the previous service while another client, session or job is active", async () => {
+   const root = await fs.mkdtemp(path.join(os.tmpdir(), "solucode-service-busy-"))
+   const file = path.join(root, "service.json")

@@ -52,4 +52,7 @@ echo "reintento de la actualización aplicado con parches/actualizacion-reintent
 git apply --check "$raiz/parches/solo-terminal.patch"
 git apply "$raiz/parches/solo-terminal.patch"
 echo "solo la terminal, aplicado con parches/solo-terminal.patch"
+git apply --check "$raiz/parches/renovar-servicio.patch"
+git apply "$raiz/parches/renovar-servicio.patch"
+echo "renovación del servicio aplicada con parches/renovar-servicio.patch"
 git --no-pager diff --stat
