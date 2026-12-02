@@ -1,7 +1,16 @@
 diff --git a/packages/cli/src/commands/commands.ts b/packages/cli/src/commands/commands.ts
-index aeb0cf1..0d56b83 100644
+index aeb0cf1..c090d3e 100644
 --- a/packages/cli/src/commands/commands.ts
 +++ b/packages/cli/src/commands/commands.ts
+@@ -121,7 +121,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
+       },
+     }),
+     Spec.make("acp", {
+-      description: "Start an Agent Client Protocol server",
++      description: "Not available in SOLUCODE: use the terminal",
+       params: {
+         login: Flag.Boolean("login").pipe(
+           Flag.withDescription("Run auth login instead of starting the server"),
 @@ -591,7 +591,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
        ],
      }),
@@ -20,8 +29,75 @@ index aeb0cf1..0d56b83 100644
        params: {
          hostname: Flag.String("hostname").pipe(Flag.optional),
          port: Flag.Int("port").pipe(Flag.optional),
+diff --git a/packages/cli/src/commands/handlers/acp.ts b/packages/cli/src/commands/handlers/acp.ts
+index d729c7c..5bd5289 100644
+--- a/packages/cli/src/commands/handlers/acp.ts
++++ b/packages/cli/src/commands/handlers/acp.ts
+@@ -1,59 +1,9 @@
+-import { MessageTooLargeError, ndJsonStream } from "@agentclientprotocol/sdk"
+-import { OpenCode } from "@opencode/client/effect"
+-import { Service } from "@opencode/client/effect/service"
+-import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+-import { Effect, Option } from "effect"
+-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+-import { Writable } from "node:stream"
+-import { ACP } from "../../acp/agent"
++import { Effect } from "effect"
+ import { Commands } from "../commands"
+ import { Runtime } from "../../framework/runtime"
+-import { Standalone } from "../../services/standalone"
++import { SolucodeWeb } from "../../services/solucode-web"
+ 
+ export default Runtime.handler(
+   Commands.commands.acp,
+-  Effect.fn("cli.acp")(function* (input) {
+-    if (input.login) {
+-      const login = yield* Effect.promise(() => import("./auth/login"))
+-      return yield* login.default({
+-        target: Option.none(),
+-        method: Option.none(),
+-        answer: [],
+-      })
+-    }
+-    process.env.OPENCODE_CLIENT = "acp"
+-    const endpoint = yield* Standalone.start()
+-    const client = yield* OpenCode.make({ baseUrl: endpoint.url }).pipe(
+-      Effect.provideServiceEffect(
+-        HttpClient.HttpClient,
+-        HttpClient.HttpClient.pipe(
+-          Effect.map(HttpClient.mapRequest(HttpClientRequest.setHeaders(Service.headers(endpoint) ?? {}))),
+-        ),
+-      ),
+-      Effect.provide(FetchHttpClient.layer),
+-    )
+-    const connection = yield* ACP.connect(client, ndJsonStream(Writable.toWeb(process.stdout), Bun.stdin.stream()))
+-    const failure = yield* Effect.raceFirst(
+-      Effect.promise(() => connection.closed).pipe(
+-        Effect.map(() =>
+-          connection.signal.reason instanceof MessageTooLargeError
+-            ? `incoming message exceeded the ${connection.signal.reason.maxMessageBytes / 1024 / 1024} MiB limit`
+-            : undefined,
+-        ),
+-      ),
+-      endpoint.exited.pipe(
+-        Effect.match({
+-          onSuccess: (code) => `code ${code}`,
+-          onFailure: (error) =>
+-            error.cause instanceof CrossSpawnSpawner.KilledBySignal ? `signal ${error.cause.signal}` : error.message,
+-        }),
+-        Effect.map((reason) => `server exited unexpectedly (${reason})`),
+-      ),
+-    )
+-    // Exit directly: closing the scope would wait on the server's graceful shutdown, and its lease pipe ends it anyway.
+-    yield* Effect.sync(() => {
+-      if (failure) process.stderr.write(`opencode acp: ${failure}\n`)
+-      process.exit(failure ? 1 : 0)
+-    })
+-  }),
++  Effect.fn("cli.acp")(() => SolucodeWeb.refuse(SolucodeWeb.editorMessage)),
+ )
 diff --git a/packages/cli/src/commands/handlers/pair.ts b/packages/cli/src/commands/handlers/pair.ts
-index 6437c28..aae0e4f 100644
+index 6437c28..00a22ed 100644
 --- a/packages/cli/src/commands/handlers/pair.ts
 +++ b/packages/cli/src/commands/handlers/pair.ts
 @@ -1,153 +1,9 @@
@@ -97,7 +173,7 @@ index 6437c28..aae0e4f 100644
 -      ].join(EOL) + EOL,
 -    )
 -  }),
-+  Effect.fn("cli.pair")(() => Effect.fail(new Error(SolucodeWeb.message))),
++  Effect.fn("cli.pair")(() => SolucodeWeb.refuse(SolucodeWeb.message)),
  )
 -
 -export const remoteWarning = [
@@ -182,7 +258,7 @@ index 6437c28..aae0e4f 100644
 -  )
 -})
 diff --git a/packages/cli/src/commands/handlers/serve.ts b/packages/cli/src/commands/handlers/serve.ts
-index 5e1337a..86b9b12 100644
+index 5e1337a..128462c 100644
 --- a/packages/cli/src/commands/handlers/serve.ts
 +++ b/packages/cli/src/commands/handlers/serve.ts
 @@ -2,11 +2,22 @@ import { Effect, Option } from "effect"
@@ -204,7 +280,7 @@ index 5e1337a..86b9b12 100644
 +        cors: input.cors.length > 0,
 +      })
 +    )
-+      return yield* Effect.fail(new Error(SolucodeWeb.message))
++      return yield* SolucodeWeb.refuse(SolucodeWeb.message)
      return yield* ServerProcess.run({
        mode: input.service ? "service" : input.stdio ? "stdio" : "default",
        hostname: Option.getOrUndefined(input.hostname),
@@ -301,10 +377,10 @@ index 483db31..8c2c284 100644
      }
 diff --git a/packages/cli/src/services/solucode-web.ts b/packages/cli/src/services/solucode-web.ts
 new file mode 100644
-index 0000000..d4c0b9c
+index 0000000..5869cc2
 --- /dev/null
 +++ b/packages/cli/src/services/solucode-web.ts
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,58 @@
 +export * as SolucodeWeb from "./solucode-web"
 +
 +import { Effect } from "effect"
@@ -312,6 +388,17 @@ index 0000000..d4c0b9c
 +
 +export const message =
 +  "La versión web no está disponible en SOLUCODE. Usa la terminal: abre solucode en la carpeta de tu proyecto."
++
++export const editorMessage =
++  "SOLUCODE se usa solo desde la terminal: la conexión con editores (acp) no está disponible. " +
++  "La terminal integrada del editor sí sirve: abre solucode ahí."
++
++/** End a closed command with its message alone: a failed Effect would print a stack trace under it. */
++export const refuse = (text: string) =>
++  Effect.sync(() => {
++    process.stderr.write(text + "\n")
++    process.exitCode = 1
++  })
 +
 +/**
 + * Browsers label requests with Sec-Fetch-* on trustworthy origins, with Origin on cross-origin calls and WebSockets, and
@@ -352,6 +439,27 @@ index 0000000..d4c0b9c
 +  if (input.stdio) return !input.cors
 +  return input.service && !input.hostname && !input.port && !input.cors
 +}
+diff --git a/packages/cli/test/auth.test.ts b/packages/cli/test/auth.test.ts
+index 5e82a2f..c33a252 100644
+--- a/packages/cli/test/auth.test.ts
++++ b/packages/cli/test/auth.test.ts
+@@ -325,14 +325,11 @@ describe("auth command", () => {
+     expect(removed).toEqual(["cred_test"])
+   })
+ 
+-  test("requires a target outside an interactive terminal, including through acp --login", async () => {
+-    const [result, acp] = await Promise.all([cli(["auth", "login"]), cli(["acp", "--login"])])
++  test("requires a target outside an interactive terminal", async () => {
++    const result = await cli(["auth", "login"])
+     expect(result.exitCode).toBe(1)
+     expect(result.stdout).toContain("Pass an integration ID or name")
+     expect(result.stdout).not.toContain("Background service failed to start")
+-    expect(acp.exitCode).toBe(1)
+-    expect(acp.stdout).toContain("Pass an integration ID or name when running without an interactive terminal")
+-    expect(acp.stdout).not.toContain("Background service failed to start")
+   })
+ 
+   test("reports list connection failures without a stack trace", async () => {
 diff --git a/packages/cli/test/pair-remote-consent.test.ts b/packages/cli/test/pair-remote-consent.test.ts
 deleted file mode 100644
 index a321098..0000000
@@ -483,10 +591,10 @@ index a321098..0000000
 -})
 diff --git a/packages/cli/test/solucode-web.test.ts b/packages/cli/test/solucode-web.test.ts
 new file mode 100644
-index 0000000..f55d99b
+index 0000000..39343c9
 --- /dev/null
 +++ b/packages/cli/test/solucode-web.test.ts
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,95 @@
 +import { ServerProcess } from "@opencode/server/process"
 +import { describe, expect, test } from "bun:test"
 +import { Effect } from "effect"
@@ -550,14 +658,16 @@ index 0000000..f55d99b
 +  })
 +
 +  test.each([
-+    ["serve"],
-+    ["serve --service --port 4096"],
-+    ["pair"],
-+    ["pair --remote --yes"],
-+    ["service set remote true"],
++    ["serve", SolucodeWeb.message],
++    ["serve --service --port 4096", SolucodeWeb.message],
++    ["pair", SolucodeWeb.message],
++    ["pair --remote --yes", SolucodeWeb.message],
++    ["service set remote true", SolucodeWeb.message],
++    ["acp", SolucodeWeb.editorMessage],
++    ["acp --login", SolucodeWeb.editorMessage],
 +  ])(
-+    "solucode %s says that the web is not available",
-+    async (line) => {
++    "solucode %s says that only the terminal is available",
++    async (line, message) => {
 +      const root = await fs.mkdtemp(path.join(os.tmpdir(), "solucode-web-"))
 +      try {
 +        const child = Bun.spawn(
@@ -570,7 +680,9 @@ index 0000000..f55d99b
 +          child.exited,
 +        ])
 +        expect(code).not.toBe(0)
-+        expect(out + err).toContain("La versión web no está disponible en SOLUCODE")
++        expect(out + err).toContain(message)
++        // The message stands alone, except for the setting, which shares its error path with the others.
++        if (!line.startsWith("service")) expect((out + err).trim()).toBe(message)
 +      } finally {
 +        await fs.rm(root, { recursive: true, force: true })
 +      }

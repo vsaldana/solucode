@@ -28,6 +28,10 @@ Desde `.11` la versión web de OpenCode no está disponible. La terminal usa un 
 "La versión web no está disponible en SOLUCODE". `/pair` y `/web` salen de la terminal. Un proxy local que borre las
 cabeceras podría saltarse el rechazo: no es una barrera contra quien lo haga a propósito.
 
+**Editores.** Desde `.12`, `solucode acp`, el modo con que OpenCode se conecta a editores, termina con un mensaje que manda
+a la terminal. La terminal integrada del editor sirve. El código de `packages/cli/src/acp` queda sin uso, y sus pruebas
+`test/acp/*.subprocess.test.ts`, que lanzan el comando, fallarían: `script/probar.sh` no las corre.
+
 **Marca del router.** Al primer mensaje, el servicio pide una marca al azar (`POST /api/v1/marca` del router, con la
 llave de `ROUTER_LLAVE`) y la manda en `X-Solucode-Marca` en cada consulta al proveedor `router`. La renueva a la mitad
 de su vigencia. Va en una cabecera y no en el prompt, para no romper la caché del proveedor. Si el router no la entrega
