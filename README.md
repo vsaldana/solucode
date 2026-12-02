@@ -5,7 +5,7 @@ SOLUCODE es OpenCode (licencia MIT, [anomalyco/opencode](https://github.com/anom
 Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y las variables `OPENCODE_*`. Los cambios están en `parches/`:
 
 - el logo lleva un sigma blanco sobre un círculo turquesa antes de SOLUCODE, con «basado en OpenCode» debajo; se adapta al ancho de la terminal y también aparece al cerrar;
-- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.10 (basado en OpenCode 2.4.2)`;
+- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.11 (basado en OpenCode 2.4.2)`;
 - el título de la ventana dice SOLUCODE;
 - mientras la terminal está abierta, descarga en segundo plano las versiones nuevas aprobadas por el router, sin opción de desactivarlo; quedan instaladas para la próxima apertura. `solucode upgrade` permite comprobar e instalar manualmente esa misma versión aprobada.
 - al terminar una respuesta, puede sugerir el próximo mensaje; Tab o flecha derecha lo copia al editor, donde se puede modificar antes de enviarlo con Enter. Escribir descarta la sugerencia.
@@ -13,54 +13,27 @@ Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y la
 - durante una ejecución se ve la herramienta actual, avances parciales y el tiempo transcurrido junto al indicador inferior izquierdo, incluso con las animaciones desactivadas.
 - si la carpeta de trabajo es la carpeta personal, un aviso sobre el cuadro de escritura pide cambiarse a la carpeta del proyecto.
 - al abrirse, bajo el logo, saluda con el primer nombre de la persona y una frase de la hora o del calendario de Chile que arma el router.
-- tiene interfaz propia: el tema `solucode`, con la turquesa de la marca sobre un fondo frío, y una pantalla de inicio que encabeza el saludo.
+- se usa solo desde la terminal: la versión web de OpenCode no está disponible.
 
-## Interfaz
+## Solo la terminal
 
-Desde `.10` SOLUCODE deja de verse como OpenCode con otro logo.
+Desde `.11` la versión web de OpenCode no está disponible. La terminal usa un servicio local (`serve --service` o
+`serve --stdio`) que en OpenCode también sirve una página web. En SOLUCODE ese servicio:
 
-**Tema `solucode`, por omisión.** La paleta sale de los minerales del cobre: la turquesa de la marca, el cobre, la
-malaquita, la azurita, la cuprita y la pirita, sobre un neutro frío que no es gris. La turquesa es el color de
-`build` y de lo que se puede elegir; el cobre, el de `plan`, el de la consola y el del código entre comillas
-invertidas; la malaquita y la cuprita marcan lo agregado y lo quitado. Tiene modo oscuro y modo claro, y sigue al de
-la terminal. Quien ya eligió un tema lo conserva, y `/theme` permite volver a `opencode`.
+- no entrega la página ni los enlaces de `/auth/connect`, y responde 403 a todo pedido con marca de navegador: `Origin`,
+  `Sec-Fetch-*`, `Sec-CH-UA*` o un `User-Agent` de navegador (`packages/cli/src/services/solucode-web.ts`);
+- no abre el túnel de acceso remoto, aunque la configuración lo traiga encendido.
 
-El tema no se edita a mano. `script/tema.mjs` define cada tono una vez, en OKLCH, y de ahí saca sus nueve pasos para
-cada modo; al escribir el archivo revisa el contraste de los pares que se leen y falla si alguno baja del mínimo
-(7 a 1 para el texto, 4,5 a 1 para lo tenue y los colores). `test/theme/solucode.test.ts` revisa lo mismo sobre el
-tema ya resuelto, también dentro de una ventana.
+`solucode pair`, `service set remote true` y `serve` a mano (también `serve --service --port 4096`) terminan con
+"La versión web no está disponible en SOLUCODE". `/pair` y `/web` salen de la terminal. Un proxy local que borre las
+cabeceras podría saltarse el rechazo: no es una barrera contra quien lo haga a propósito.
 
-```bash
-node script/tema.mjs upstream/packages/tui/src/theme/assets/v2/solucode.json
-```
+**Marca del router.** Al primer mensaje, el servicio pide una marca al azar (`POST /api/v1/marca` del router, con la
+llave de `ROUTER_LLAVE`) y la manda en `X-Solucode-Marca` en cada consulta al proveedor `router`. La renueva a la mitad
+de su vigencia. Va en una cabecera y no en el prompt, para no romper la caché del proveedor. Si el router no la entrega
+en 2 segundos, la consulta sigue sin marca. Las sugerencias ahora mandan también el `User-Agent` de SOLUCODE.
 
-**Pantalla de inicio.** El emblema crece al doble de detalle cuando la terminal tiene 44 columnas y 24 filas, con el
-borde del disco suavizado contra el fondo. El nombre va en la letra de la terminal, espaciado, y ya no en letras de
-bloque. La primera oración del saludo es el titular y el resto, la frase del día, en tono tenue: sus dos líneas
-quedan reservadas desde el principio. Emblema, saludo y aviso de actualización comparten el borde izquierdo del
-texto del cuadro para escribir. Al cerrar, el emblema pequeño lleva el mismo nombre espaciado.
-
-**Textos y actividad.** El cuadro para escribir sugiere en español («Pide lo que necesites…»). En la vista de
-actividad, las líneas de un cambio llevan el color de lo agregado y de lo quitado. Las ayudas `agents` y `commands`
-bajo el cuadro siguen en inglés: 25 pruebas de OpenCode las usan como señal de que la pantalla cargó, y traducir la
-terminal entera es un frente aparte.
-
-**Ver la interfaz sin abrirla.** `script/capturas/capturas.test.tsx` dibuja la TUI real con una sesión de ejemplo y
-guarda cada pantalla; `script/capturas/render.mjs` las convierte en una página para el navegador, lado a lado si se
-le pasan dos carpetas.
-
-```bash
-cp script/capturas/capturas.test.tsx upstream/packages/tui/test/zz-capturas.test.tsx
-(cd upstream/packages/tui && CAPTURAS_DIR=/tmp/capturas/nuevo bun test test/zz-capturas.test.tsx)
-node script/capturas/render.mjs /tmp/capturas/ver.html "SOLUCODE" /tmp/capturas/nuevo::nuevo
-```
-
-`CAPTURAS_TEMA=opencode` dibuja con otro tema y `CAPTURAS_SOLO=inicio,sesion` elige pantallas. La copia dentro de
-`upstream` es de trabajo y no va en ningún parche.
-
-**Mutaciones.** `script/mutar-interfaz.sh <upstream/packages/tui> <bun>` rompe a propósito cada protección de este
-frente (contraste, tema por omisión, saludo en dos líneas, alineación, emblema, nombre al cerrar, color de los
-cambios) y comprueba que su prueba falla. El 01-12-2026 fallaron como deben las 16.
+La interfaz de la `.10` (el tema `solucode` y la pantalla de inicio nueva) salió en la `.11`: se ve como la `.9`.
 
 ## Aviso de carpeta personal
 
@@ -136,8 +109,8 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - Aplica `parches/actividad.patch`, con las vistas parciales de herramientas, su estado actual y el contador de ejecución.
 - Aplica `parches/carpeta-personal.patch`, con el aviso cuando la carpeta de trabajo es la carpeta personal.
 - Aplica `parches/actualizacion-obligatoria.patch`, que hace obligatoria la actualización aprobada por el router.
-- Aplica `parches/saludo.patch`, con el saludo de la pantalla de inicio, y `parches/actualizacion-reintento.patch`, que espera al antivirus al actualizar.
-- Finalmente aplica `parches/interfaz.patch`, con el tema `solucode`, la pantalla de inicio y los textos del cuadro para escribir.
+- Finalmente aplica `parches/saludo.patch`, con el saludo de la pantalla de inicio.
+- Aplica `parches/solo-terminal.patch`, que cierra la versión web y suma la marca del router.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
