@@ -150,6 +150,11 @@ la apagan o la dejan en aviso. Hasta `.6` sí lo hacían, y el instalador anteri
 `OPENCODE_DISABLE_AUTOUPDATE` en el usuario. Una terminal abierta antes de reinstalar conserva esa variable.
 La comprobación corre solo con la TUI abierta y solo en el ejecutable instalado: una copia en otra carpeta,
 o un uso sin TUI, no se actualiza sola.
+Desde `.13` el ayudante de las terminales persistentes (`opencode-pty.exe`) no cuenta como otro cliente
+(`parches/renovar-servicio.patch`). Hasta `.12` sí contaba: el servicio lo deja corriendo, y con él vivo el servicio
+anterior no se renovaba al reabrir. La ventana quedaba en la versión nueva y las consultas seguían saliendo con la
+anterior (02-12-2026). Al renovar, el servicio anterior le entrega las terminales al nuevo. Si esa entrega falla, OpenCode
+las cierra.
 Para pasar desde `.2` o anteriores hay que ejecutar el instalador de producción una vez, porque esas
 versiones deshabilitaban la autoactualización. El router publica una versión solamente después de aprobar
 su release y hash. Las respuestas antiguas del manifiesto nunca provocan un downgrade.
