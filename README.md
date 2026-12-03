@@ -124,6 +124,19 @@ tenga la ruta o que tarde más, saluda por la hora del equipo sin nombre ("Bueno
 noches"). El cuadro para escribir no espera el saludo, y su línea queda reservada desde el principio para que nada
 salte. `SOLUCODE_ROUTER_URL` cambia la dirección del router, para las pruebas.
 
+## Consejos en el panel lateral
+
+Desde `.16`, el panel lateral de una sesión termina con dos bloques. Arriba, fijos, los consejos de seguridad: no
+pegar contraseñas, llaves ni tokens, no compartir datos personales de clientes y revisar cada cambio antes de
+aceptarlo. Debajo, un consejo de uso (`/undo`, `/compact`, `@archivo`...) que cambia cada tres minutos. Los textos
+viven en el router (`GET /api/v1/consejos`, `apps/router/consejos.go` de conversusgo): cambiarlos no pide una versión
+nueva de SOLUCODE.
+
+SOLUCODE los pide una vez por apertura, con la llave de `ROUTER_LLAVE`, y espera a lo más 3 segundos. Descarta los
+textos de más de 160 caracteres. Sin llave, sin red o con un router que no tenga la ruta, muestra los consejos de
+seguridad que trae y ninguno de uso. El código está en `packages/tui/src/component/tips-client.ts` y
+`packages/tui/src/feature-plugins/sidebar/consejos.tsx`, y las pruebas en `packages/tui/test/tips.test.tsx`.
+
 ## Actividad durante la ejecución
 
 El modo compacto mantiene visible la herramienta actual aunque otras ya hayan terminado. Muestra la salida viva
@@ -175,6 +188,7 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - Aplica `parches/solo-terminal.patch`, que cierra la versión web y suma la marca del router.
 - Aplica `parches/permisos-y-skills.patch`, con los permisos que preguntan, `/yolo` y las skills del repo.
 - Aplica `parches/texto-fijo.patch`, con la lectura estable.
+- Aplica `parches/consejos.patch`, con los consejos del panel lateral.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;

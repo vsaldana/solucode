@@ -1,0 +1,300 @@
+diff --git a/packages/tui/src/component/tips-client.ts b/packages/tui/src/component/tips-client.ts
+new file mode 100644
+index 0000000..9634bfa
+--- /dev/null
++++ b/packages/tui/src/component/tips-client.ts
+@@ -0,0 +1,81 @@
++// SOLUCODE: los consejos del panel lateral. Los arma el router (GET /api/v1/consejos): los de seguridad quedan fijos
++// y los de uso rotan. Sin llave, o si el router no responde en 3 segundos, el panel muestra los de seguridad que trae
++// SOLUCODE y ninguno de uso.
++const ROUTER = "https://router.conversus.digital"
++const TIMEOUT_MS = 3_000
++const MAX_LENGTH = 160
++const MAX_ITEMS = 50
++
++export const LOCAL_SECURITY = [
++  "Nunca pegues contraseñas, llaves de API, tokens ni certificados: todo lo que escribes viaja al modelo y queda en el historial.",
++  "No compartas datos personales de clientes (RUT, correos, teléfonos, datos de salud). Usa datos de ejemplo.",
++  "Revisa cada cambio antes de aceptarlo y antes del commit: el modelo se equivoca con mucha seguridad.",
++]
++
++export type Tips = { security: string[]; usage: string[] }
++
++export const localTips = (): Tips => ({ security: [...LOCAL_SECURITY], usage: [] })
++
++function clean(value: unknown) {
++  if (!Array.isArray(value)) return undefined
++  const list = value
++    .filter((item): item is string => typeof item === "string")
++    .map((item) => item.trim())
++    .filter((item) => item.length > 0 && item.length <= MAX_LENGTH)
++  return list.slice(0, MAX_ITEMS)
++}
++
++export async function fetchTips(
++  input: {
++    key?: string
++    router?: string
++    request?: typeof fetch
++    timeoutMs?: number
++  } = {},
++): Promise<Tips> {
++  const key = (input.key ?? process.env.ROUTER_LLAVE ?? "").trim()
++  if (!key) return localTips()
++  const router = (input.router ?? process.env.SOLUCODE_ROUTER_URL ?? ROUTER).replace(/\/+$/, "")
++  const request = input.request ?? fetch
++  const controller = new AbortController()
++  const ask = async (): Promise<Tips> => {
++    try {
++      const response = await request(`${router}/api/v1/consejos`, {
++        headers: { authorization: `Bearer ${key}` },
++        signal: controller.signal,
++        redirect: "error",
++      })
++      if (!response.ok) return localTips()
++      const body = (await response.json()) as { seguridad?: unknown; consejos?: unknown }
++      const security = clean(body?.seguridad)
++      const usage = clean(body?.consejos) ?? []
++      // Sin los de seguridad del router, quedan los que trae SOLUCODE: ese bloque nunca queda vacío.
++      return { security: security?.length ? security : [...LOCAL_SECURITY], usage }
++    } catch {
++      return localTips()
++    }
++  }
++  let timer: ReturnType<typeof setTimeout> | undefined
++  const late = new Promise<Tips>((resolve) => {
++    timer = setTimeout(() => {
++      controller.abort()
++      resolve(localTips())
++    }, input.timeoutMs ?? TIMEOUT_MS)
++  })
++  try {
++    return await Promise.race([ask(), late])
++  } finally {
++    clearTimeout(timer)
++  }
++}
++
++// Una consulta por proceso: abrir otra sesión no le pide los consejos otra vez al router.
++let pending: Promise<Tips> | undefined
++export function tips() {
++  pending ??= fetchTips()
++  return pending
++}
++
++export function resetTips() {
++  pending = undefined
++}
+diff --git a/packages/tui/src/feature-plugins/sidebar/consejos.tsx b/packages/tui/src/feature-plugins/sidebar/consejos.tsx
+new file mode 100644
+index 0000000..472b221
+--- /dev/null
++++ b/packages/tui/src/feature-plugins/sidebar/consejos.tsx
+@@ -0,0 +1,71 @@
++import { Plugin } from "@opencode/plugin/tui"
++import { createSignal, For, onCleanup, Show } from "solid-js"
++import { localTips, tips, type Tips } from "../../component/tips-client"
++
++// SOLUCODE: el panel lateral muestra siempre los consejos de seguridad y, debajo, un consejo de uso que cambia cada
++// tres minutos (tips-client.ts). Mientras el router responde, ya se ven los de seguridad que trae SOLUCODE.
++export const ROTATE_MS = 3 * 60_000
++
++export function SidebarTips(props: { context: Plugin.Context; rotateMs?: number; load?: () => Promise<Tips> }) {
++  const theme = props.context.theme
++  const [list, setList] = createSignal<Tips>(localTips())
++  const [index, setIndex] = createSignal(0)
++  let alive = true
++  void (props.load ?? tips)().then((value) => {
++    if (!alive) return
++    setList(value)
++    setIndex(value.usage.length ? Math.floor(Math.random() * value.usage.length) : 0)
++  })
++  const timer = setInterval(() => {
++    const total = list().usage.length
++    if (total > 1) setIndex((value) => (value + 1) % total)
++  }, props.rotateMs ?? ROTATE_MS)
++  onCleanup(() => {
++    alive = false
++    clearInterval(timer)
++  })
++
++  return (
++    <box gap={1}>
++      <box id="sidebar.tips.security">
++        <text fg={theme.text.feedback.warning.base}>
++          <b>Seguridad</b>
++        </text>
++        <For each={list().security}>
++          {(item) => (
++            <box flexDirection="row" gap={1}>
++              <text flexShrink={0} fg={theme.text.feedback.warning.base}>
++                •
++              </text>
++              <text fg={theme.text.muted} wrapMode="word">
++                {item}
++              </text>
++            </box>
++          )}
++        </For>
++      </box>
++      <Show when={list().usage[index()]}>
++        {(item) => (
++          <box id="sidebar.tips.usage">
++            <text fg={theme.text.base}>
++              <b>Consejo</b>
++            </text>
++            <text fg={theme.text.muted} wrapMode="word">
++              {item()}
++            </text>
++          </box>
++        )}
++      </Show>
++    </box>
++  )
++}
++
++export default Plugin.define({
++  id: "solucode.sidebar.tips",
++  setup(context) {
++    context.ui.slot({
++      append: "sidebar.content",
++      render: () => <SidebarTips context={context} />,
++    })
++  },
++})
+diff --git a/packages/tui/src/plugin/builtins.ts b/packages/tui/src/plugin/builtins.ts
+index 3f6a572..5b09ab1 100644
+--- a/packages/tui/src/plugin/builtins.ts
++++ b/packages/tui/src/plugin/builtins.ts
+@@ -6,6 +6,7 @@ import SidebarFooter from "../feature-plugins/sidebar/footer"
+ import SidebarLimit from "../feature-plugins/sidebar/limit"
+ import SidebarMcp from "../feature-plugins/sidebar/mcp"
+ import SidebarTodo from "../feature-plugins/sidebar/todo"
++import SidebarTips from "../feature-plugins/sidebar/consejos"
+ import DiffViewer from "../feature-plugins/system/diff-viewer"
+ import Notifications from "../feature-plugins/system/notifications"
+ import Plugins from "../feature-plugins/system/plugins"
+@@ -22,6 +23,8 @@ export const builtins = [
+   SidebarLimit,
+   SidebarMcp,
+   SidebarTodo,
++  // SOLUCODE: los consejos van al final del panel, después de lo propio de la sesión.
++  SidebarTips,
+   SidebarFooter,
+   Notifications,
+   Plugins,
+diff --git a/packages/tui/test/preload.ts b/packages/tui/test/preload.ts
+index fbc4497..d5b2f60 100644
+--- a/packages/tui/test/preload.ts
++++ b/packages/tui/test/preload.ts
+@@ -2,6 +2,7 @@ import { NativeError, NativeStatus, OptimizedBuffer } from "@opentui/core"
+ import { afterEach } from "bun:test"
+ import { takeDraft } from "../src/component/prompt/draft-stash"
+ import { resetGreeting } from "../src/component/greeting-client"
++import { resetTips } from "../src/component/tips-client"
+ 
+ // SOLUCODE: las pruebas nunca le piden el saludo al router de verdad, aunque el equipo tenga la llave puesta.
+ delete process.env.ROUTER_LLAVE
+@@ -11,6 +12,7 @@ delete process.env.SOLUCODE_ROUTER_URL
+ afterEach(() => {
+   takeDraft(undefined)
+   resetGreeting()
++  resetTips()
+ })
+ 
+ // Workaround: OpenTUI's test renderer can read a frame while the native writer is still flushing
+diff --git a/packages/tui/test/tips.test.tsx b/packages/tui/test/tips.test.tsx
+new file mode 100644
+index 0000000..60a9eeb
+--- /dev/null
++++ b/packages/tui/test/tips.test.tsx
+@@ -0,0 +1,89 @@
++/** @jsxImportSource @opentui/solid */
++import { describe, expect, test } from "bun:test"
++import { RGBA } from "@opentui/core"
++import { testRender } from "@opentui/solid"
++import { fetchTips, LOCAL_SECURITY } from "../src/component/tips-client"
++import { SidebarTips } from "../src/feature-plugins/sidebar/consejos"
++import { json } from "./fixture/tui-client"
++
++const respond = (response: () => Response | Promise<Response>) =>
++  fetchTips({ key: "llave", request: (async () => response()) as unknown as typeof fetch })
++
++describe("SOLUCODE tips", () => {
++  test("asks the router with the key and keeps its tips", async () => {
++    const calls: { url: string; authorization: string | null }[] = []
++    const tips = await fetchTips({
++      key: " llave-ana ",
++      request: (async (url: string, init?: RequestInit) => {
++        calls.push({ url, authorization: new Headers(init?.headers).get("authorization") })
++        return json({ seguridad: ["No pegues llaves."], consejos: ["Usa /undo.", "Usa /compact."] })
++      }) as typeof fetch,
++    })
++    expect(tips).toEqual({ security: ["No pegues llaves."], usage: ["Usa /undo.", "Usa /compact."] })
++    expect(calls).toEqual([
++      { url: "https://router.conversus.digital/api/v1/consejos", authorization: "Bearer llave-ana" },
++    ])
++  })
++
++  test("without a key, or when the router fails, the security tips are SOLUCODE's own", async () => {
++    let called = false
++    const request = (async () => {
++      called = true
++      return json({})
++    }) as unknown as typeof fetch
++    expect(await fetchTips({ key: "", request })).toEqual({ security: LOCAL_SECURITY, usage: [] })
++    expect(called).toBe(false)
++    const local = { security: LOCAL_SECURITY, usage: [] }
++    expect(await respond(() => new Response("no", { status: 404 }))).toEqual(local)
++    expect(await respond(() => Promise.reject(new Error("sin red")))).toEqual(local)
++    expect(await respond(() => new Response("no es json"))).toEqual(local)
++    expect(await respond(() => json({ seguridad: [], consejos: ["Usa /undo."] }))).toEqual({
++      security: LOCAL_SECURITY,
++      usage: ["Usa /undo."],
++    })
++  })
++
++  test("drops long, empty and non-text tips", async () => {
++    const tips = await respond(() =>
++      json({ seguridad: ["Ok.", "x".repeat(161), 7, "  "], consejos: ["y".repeat(160), null] }),
++    )
++    expect(tips).toEqual({ security: ["Ok."], usage: ["y".repeat(160)] })
++  })
++
++  test("a slow router does not hold the panel", async () => {
++    const tips = await fetchTips({
++      key: "llave",
++      timeoutMs: 20,
++      request: ((_: string, init?: RequestInit) =>
++        new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("abort"))))) as unknown as typeof fetch,
++    })
++    expect(tips).toEqual({ security: LOCAL_SECURITY, usage: [] })
++  })
++
++  test("the panel shows the security block and rotates the usage tip", async () => {
++    const color = RGBA.fromHex("#ffffff")
++    const theme = { text: { base: color, muted: color, feedback: { warning: { base: color } } } }
++    const context = { theme } as never
++    const app = await testRender(
++      () => (
++        <SidebarTips
++          context={context}
++          rotateMs={30}
++          load={async () => ({ security: ["No pegues llaves."], usage: ["Consejo uno.", "Consejo dos."] })}
++        />
++      ),
++      { width: 42, height: 12 },
++    )
++    const seen = new Set<string>()
++    for (let i = 0; i < 20 && seen.size < 2; i++) {
++      await Bun.sleep(20)
++      await app.renderOnce()
++      const frame = app.captureCharFrame()
++      expect(frame).toContain("Seguridad")
++      expect(frame).toContain("No pegues llaves.")
++      for (const tip of ["Consejo uno.", "Consejo dos."]) if (frame.includes(tip)) seen.add(tip)
++    }
++    expect([...seen].sort()).toEqual(["Consejo dos.", "Consejo uno."])
++    app.renderer.destroy()
++  })
++})
