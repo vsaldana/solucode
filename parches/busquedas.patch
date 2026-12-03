@@ -1,5 +1,19 @@
+diff --git a/packages/core/src/plugin/agent.ts b/packages/core/src/plugin/agent.ts
+index 3686ba7..6caec7a 100644
+--- a/packages/core/src/plugin/agent.ts
++++ b/packages/core/src/plugin/agent.ts
+@@ -13,6 +13,9 @@ Guidelines:
+ - Return file paths as absolute paths in your final response
+ - You MUST NOT create, modify, delete, move, or copy files, including temporary files and reports
+ - Shell commands MUST be read-only. NEVER run commands that write files or change system state
++- Search inside the working directory first. Outside it, never search a whole drive, the user's home folder, OneDrive or temporary folders recursively: pick one specific folder and limit the depth
++- Never open, list, read or search inside a folder or file whose name starts with "NoClaude", in any capitalization, and ignore it if it shows up in a result
++- If three searches do not find what was asked, stop and report what you tried instead of widening the search
+ 
+ Complete the user's search request efficiently and report your findings clearly.`
+ 
 diff --git a/packages/core/src/session/runner/prompt/system.txt b/packages/core/src/session/runner/prompt/system.txt
-index 787e805..87d7ba0 100644
+index 787e805..90c8a4b 100644
 --- a/packages/core/src/session/runner/prompt/system.txt
 +++ b/packages/core/src/session/runner/prompt/system.txt
 @@ -14,3 +14,11 @@ ${OPENCODE_TOOL_GUIDANCE}
@@ -8,27 +22,25 @@ index 787e805..87d7ba0 100644
  - Treat unfamiliar files or changes as potential user work and investigate before deleting or overwriting them.
 +
 +# Searching for files
-+- Search the working directory first, with the dedicated search tools.
-+- Never search a whole drive (such as `C:\`, `D:\` or `/`), the user's home or profile folder, OneDrive, temporary folders or any other large tree recursively. Such a search takes minutes, and the user sees nothing new while it runs.
-+- To look outside the working directory, pick one specific folder and limit the depth.
-+- Never open, list, read or search inside a folder or file whose name starts with `NoClaude`, in any capitalization. Exclude it from search patterns, and ignore it if it shows up in a result.
-+- If three searches do not find what you need, stop and ask the user where it is instead of widening the search.
++- Look in the working directory first, with the dedicated search tools.
++- Outside the working directory, never search a whole drive (such as `C:\`, `D:\` or `/`), the user's home or profile folder, OneDrive, temporary folders or any other large tree recursively. Such a search takes minutes, and the user sees nothing new while it runs. Pick one specific folder and limit the depth.
++- Never open, list, read or search inside a folder or file whose name starts with `NoClaude`, in any capitalization, and ignore it if it shows up in a result.
++- If three searches do not find a file or folder you were asked to locate, stop and ask the user where it is instead of widening the search. If you cannot ask, report what you tried.
++- While a command that moved to the background is still running, do not start another search.
 +- Before a shell command that may take more than a few seconds, tell the user in one short line what it does.
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index ccccf26..2d972ef 100644
+index ccccf26..7d6390f 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
-@@ -27,7 +27,9 @@ import { ShellResult } from "../../shell/result.js"
+@@ -27,6 +27,8 @@ import { ShellResult } from "../../shell/result.js"
  import { toolFailure } from "../runtime.js"
  
  export const name = "shell"
--export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
-+// SOLUCODE: a foreground command waits at most 60 seconds. A longer one moves to the background, so the model
-+// gets control back and the user sees it working instead of minutes without anything new on screen.
-+export const DEFAULT_TIMEOUT_MS = 60 * 1_000
++// SOLUCODE: this is also the most a foreground command waits, whatever the model asks for. A longer one moves to
++// the background, so the model gets control back instead of leaving the user minutes without anything new on screen.
+ export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
  const CODE_MODE_TIMEOUT_MS = 10 * 60 * 1_000
  // How long a call the user interrupted waits for its stopped command to exit before settling with the output so far.
- const INTERRUPT_WAIT = "500 millis"
 @@ -56,9 +58,11 @@ const description = (shell?: string, codeMode = false) =>
      "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
    ].join(" ")
@@ -65,11 +77,41 @@ index ccccf26..2d972ef 100644
              const timeout = background ? (input.timeout ?? 0) : foreground
              let finalTimeout = timeout
              // Uninterruptible from spawning to blocking, so an interrupt cannot orphan a started command.
+diff --git a/packages/core/test/agent.test.ts b/packages/core/test/agent.test.ts
+index 51fc691..6395808 100644
+--- a/packages/core/test/agent.test.ts
++++ b/packages/core/test/agent.test.ts
+@@ -189,6 +189,10 @@ describe("Agent", () => {
+       expect(Permission.evaluate("external_directory", "/outside/*", permissions).effect).toBe("allow")
+       const explore = yield* agent.get(Agent.ID.make("explore"))
+       expect(Permission.evaluate("shell", "git log -5", explore?.permissions ?? []).effect).toBe("allow")
++      // SOLUCODE: Explore has its own prompt, so it carries the rules for searching files too.
++      expect(explore?.system).toContain("never search a whole drive")
++      expect(explore?.system).toContain('"NoClaude"')
++      expect(explore?.system).toContain("If three searches do not find what was asked, stop")
+       // SOLUCODE: pregunta por omisión, también en los subagentes.
+       const general = (yield* agent.get(Agent.ID.make("general")))?.permissions ?? []
+       for (const rules of [permissions, general, explore?.permissions ?? []]) {
+diff --git a/packages/core/test/plugin/optimize.test.ts b/packages/core/test/plugin/optimize.test.ts
+index 7625a54..be7bc50 100644
+--- a/packages/core/test/plugin/optimize.test.ts
++++ b/packages/core/test/plugin/optimize.test.ts
+@@ -112,6 +112,10 @@ describe("OptimizePlugin", () => {
+         ["trinity", PROMPT_TRINITY],
+         ["meta/muse-spark-1.1", PROMPT_META.replaceAll("{{MODEL_NAME}}", "Muse Spark")],
+         ["llama-3.3", fallback],
++        // SOLUCODE: Modelo Normal and Modelo Pro are the router aliases normal and pro. They must keep the default
++        // prompt, which carries the rules for searching files.
++        ["normal", fallback],
++        ["pro", fallback],
+       ] as const
+ 
+       yield* Effect.forEach(
 diff --git a/packages/core/test/session-system-prompt.test.ts b/packages/core/test/session-system-prompt.test.ts
-index 874c172..a578447 100644
+index 874c172..ef72159 100644
 --- a/packages/core/test/session-system-prompt.test.ts
 +++ b/packages/core/test/session-system-prompt.test.ts
-@@ -6,3 +6,12 @@ test("renders the default system prompt instructions", () => {
+@@ -6,3 +6,13 @@ test("renders the default system prompt instructions", () => {
    expect(prompt).not.toContain("${OPENCODE_TOOL_GUIDANCE}")
    expect(prompt).toContain("Use the edit tool for targeted changes to existing text files")
  })
@@ -78,33 +120,21 @@ index 874c172..a578447 100644
 +test("tells the model to keep file searches narrow", () => {
 +  const prompt = SessionSystemPrompt.make(["read", "shell"])
 +  expect(prompt).toContain("# Searching for files")
-+  expect(prompt).toContain("Never search a whole drive")
++  expect(prompt).toContain("Outside the working directory, never search a whole drive (such as `C:\\`")
 +  expect(prompt).toContain("`NoClaude`")
-+  expect(prompt).toContain("If three searches do not find what you need, stop and ask the user")
++  expect(prompt).toContain("If three searches do not find a file or folder you were asked to locate, stop and ask")
++  expect(prompt).toContain("do not start another search")
 +})
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index ac6e806..d226e77 100644
+index ac6e806..3461d8b 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
-@@ -1610,7 +1610,36 @@ describe("ShellTool", () => {
-           )
-           expect(result.content?.[0]).toMatchObject({
-             type: "text",
--            text: expect.stringContaining("did not finish within its timeout of 120 seconds"),
-+            text: expect.stringContaining("did not finish within its timeout of 60 seconds"),
-+          })
-+          const id = ID.make(String(result.metadata?.shellID))
-+          const shell = yield* Shell.Service
-+          expect((yield* shell.get(id)).status).toBe("running")
-+          yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
-+          expect(yield* shell.wait(id)).toMatchObject({ status: "exited", exit: 0 })
-+        }),
-+      )
-+    }),
-+  )
-+
+@@ -1622,6 +1622,60 @@ describe("ShellTool", () => {
+     }),
+   )
+ 
 +  // SOLUCODE: a model asked for 5 minutes on a recursive search of a whole drive, and the user saw nothing for minutes.
-+  it.effect("caps a longer foreground timeout at 60 seconds", () =>
++  it.effect("caps a longer foreground timeout at 120 seconds", () =>
 +    withTempDir((tmp) => {
 +      reset()
 +      return withSession(tmp.path, (registry) =>
@@ -120,7 +150,43 @@ index ac6e806..d226e77 100644
 +          )
 +          expect(result.content?.[0]).toMatchObject({
 +            type: "text",
-+            text: expect.stringContaining("did not finish within its timeout of 60 seconds"),
-           })
-           const id = ID.make(String(result.metadata?.shellID))
-           const shell = yield* Shell.Service
++            text: expect.stringContaining("did not finish within its timeout of 120 seconds"),
++          })
++          const id = ID.make(String(result.metadata?.shellID))
++          const shell = yield* Shell.Service
++          expect((yield* shell.get(id)).status).toBe("running")
++          yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
++          expect(yield* shell.wait(id)).toMatchObject({ status: "exited", exit: 0 })
++        }),
++      )
++    }),
++  )
++
++  // SOLUCODE: the cap is for what the model asks in the foreground. A background command keeps its own timeout.
++  it.live("caps only the foreground timeout the model asks for", () =>
++    withTempDir((tmp) => {
++      reset()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const timeouts: number[] = []
++          const hooks = yield* PluginHooks.Service
++          yield* hooks.register("shell", "create.before", (event) =>
++            Effect.sync(() => {
++              timeouts.push(event.timeout)
++            }),
++          )
++          yield* executeTool(registry, call({ command: helloCommand, timeout: 300_000 }, "call-foreground-long"))
++          yield* executeTool(registry, call({ command: helloCommand, timeout: 30_000 }, "call-foreground-short"))
++          yield* executeTool(
++            registry,
++            call({ command: helloCommand, timeout: 300_000, background: true }, "call-background-long"),
++          )
++          expect(timeouts).toEqual([120_000, 30_000, 300_000])
++        }),
++      )
++    }),
++  )
++
+   it.live("still cancels a timeout-promoted shell through its existing job handle", () =>
+     withTempDir((tmp) => {
+       reset()
