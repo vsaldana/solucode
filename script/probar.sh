@@ -2,7 +2,7 @@
 # Se ejecuta dentro de upstream, después de instalar las dependencias.
 set -euo pipefail
 (cd packages/client && bun run generate)
-(cd packages/core && bun run script/test.ts test/generate.test.ts test/solucode-mark.test.ts)
+(cd packages/core && bun run script/test.ts test/generate.test.ts test/solucode-mark.test.ts test/agent.test.ts test/permission.test.ts test/config/config.test.ts test/config/agent.test.ts test/config/discovery.test.ts test/config/solucode-repo-skills.test.ts)
 (cd packages/tui && bun test --timeout 30000 --only-failures)
 (cd packages/protocol && bun test test/experimental-identifiers.test.ts)
 (cd packages/cli && bun test --timeout 30000 test/solucode-updater.test.ts test/solucode-service.test.ts test/retained-image.test.ts test/server-connection.test.ts test/solucode-web.test.ts)

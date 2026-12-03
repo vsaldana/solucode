@@ -1,0 +1,587 @@
+diff --git a/packages/core/src/config/discovery.ts b/packages/core/src/config/discovery.ts
+index 2c96008..9fb9d80 100644
+--- a/packages/core/src/config/discovery.ts
++++ b/packages/core/src/config/discovery.ts
+@@ -87,10 +87,14 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
+   )
+   const current = yield* fs.resolve(location.directory)
+   const directories =
+-    globalRoots.slice(0, configDirectories.length).includes(current) || options?.project === false
++    globalRoots.slice(0, configDirectories.length).includes(current) ||
++    (options?.project === false && options.global === false)
+       ? []
+       : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
+-  const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
++  // SOLUCODE: con project en false, del repo entran solo las carpetas de skills. No entran opencode.json ni lo demás
++  // de .opencode (agentes, comandos, plugins y configuración), que podrían sumar modelos o cambiar permisos.
++  const project = options?.project !== false
++  const candidates = [".claude", ".agents", ".opencode", ...(project ? names.toReversed() : [])]
+   const discovered = yield* Effect.forEach(
+     directories,
+     (directory) =>
+@@ -153,7 +157,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
+     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
+     direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),
+     project: yield* Effect.forEach(
+-      visibleEntries.filter((entry) => path.basename(entry.item) === ".opencode").toReversed(),
++      visibleEntries.filter((entry) => project && path.basename(entry.item) === ".opencode").toReversed(),
+       (entry) =>
+         entry.missing
+           ? Effect.succeed({ path: entry.item, present: false })
+@@ -172,7 +176,10 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
+     agents: [
+       ...new Set([
+         ...(globalEnabled ? [globalAgentsDirectory] : []),
+-        ...visible.filter((item) => path.basename(item) === ".agents").toReversed(),
++        // De estas raíces solo se lee skills/.
++        ...visible
++          .filter((item) => path.basename(item) === ".agents" || (!project && path.basename(item) === ".opencode"))
++          .toReversed(),
+       ]),
+     ],
+   } satisfies Sources
+diff --git a/packages/core/src/plugin/agent.ts b/packages/core/src/plugin/agent.ts
+index 241f008..3686ba7 100644
+--- a/packages/core/src/plugin/agent.ts
++++ b/packages/core/src/plugin/agent.ts
+@@ -79,10 +79,14 @@ export const Plugin = define({
+         item.mode = "subagent"
+         item.permissions.push(
+           { action: "*", resource: "*", effect: "deny" },
+-          { action: "shell", resource: "*", effect: "allow" },
++          // SOLUCODE: el subagente también pregunta antes de un comando o de abrir una URL.
++          { action: "shell", resource: "*", effect: "ask" },
++          { action: "shell", resource: "git status *", effect: "allow" },
++          { action: "shell", resource: "git diff *", effect: "allow" },
++          { action: "shell", resource: "git log *", effect: "allow" },
+           { action: "grep", resource: "*", effect: "allow" },
+           { action: "glob", resource: "*", effect: "allow" },
+-          { action: "webfetch", resource: "*", effect: "allow" },
++          { action: "webfetch", resource: "*", effect: "ask" },
+           { action: "websearch", resource: "*", effect: "allow" },
+           { action: "read", resource: "*", effect: "allow" },
+           { action: "read", resource: "*.env", effect: "ask" },
+diff --git a/packages/core/test/agent.test.ts b/packages/core/test/agent.test.ts
+index 62fa077..51fc691 100644
+--- a/packages/core/test/agent.test.ts
++++ b/packages/core/test/agent.test.ts
+@@ -177,7 +177,7 @@ describe("Agent", () => {
+       expect(compaction?.system).toBeUndefined()
+       expect(compaction?.model).toBeUndefined()
+       expect(compaction?.request).toEqual(Agent.Info.default(Agent.ID.make("compaction")).request)
+-      expect(compaction?.permissions).toEqual(permissions.filter((rule) => rule.action !== "question"))
++      expect(compaction?.permissions).toEqual(Agent.Info.default(Agent.ID.make("compaction")).permissions)
+       expect(
+         Permission.evaluate("external_directory", path.join(global.data, "shell", "*", "*"), permissions).effect,
+       ).toBe("allow")
+@@ -189,6 +189,19 @@ describe("Agent", () => {
+       expect(Permission.evaluate("external_directory", "/outside/*", permissions).effect).toBe("allow")
+       const explore = yield* agent.get(Agent.ID.make("explore"))
+       expect(Permission.evaluate("shell", "git log -5", explore?.permissions ?? []).effect).toBe("allow")
++      // SOLUCODE: pregunta por omisión, también en los subagentes.
++      const general = (yield* agent.get(Agent.ID.make("general")))?.permissions ?? []
++      for (const rules of [permissions, general, explore?.permissions ?? []]) {
++        expect(Permission.evaluate("shell", "npm test", rules).effect).toBe("ask")
++        expect(Permission.evaluate("shell", "git push origin main", rules).effect).toBe("ask")
++        expect(Permission.evaluate("shell", "git status", rules).effect).toBe("allow")
++        expect(Permission.evaluate("webfetch", "https://example.com", rules).effect).toBe("ask")
++        expect(Permission.evaluate("read", "src/index.ts", rules).effect).toBe("allow")
++      }
++      for (const rules of [permissions, general]) {
++        expect(Permission.evaluate("edit", "src/index.ts", rules).effect).toBe("ask")
++        expect(Permission.evaluate("servidor_mcp_herramienta", "*", rules).effect).toBe("ask")
++      }
+       expect(Permission.evaluate("edit", "src/index.ts", explore?.permissions ?? []).effect).toBe("deny")
+       expect(Permission.evaluate("read", ".env", explore?.permissions ?? []).effect).toBe("ask")
+       expect(Permission.evaluate("read", ".env.local", explore?.permissions ?? []).effect).toBe("ask")
+diff --git a/packages/core/test/config/config.test.ts b/packages/core/test/config/config.test.ts
+index 7d17b21..92815d0 100644
+--- a/packages/core/test/config/config.test.ts
++++ b/packages/core/test/config/config.test.ts
+@@ -685,7 +685,10 @@ describe("Config", () => {
+               const config = yield* Config.Service
+               expect(Config.latest(yield* config.entries(), "shell")).toBe("global")
+               const watcher = yield* Watcher.Test
+-              expect((yield* watcher.subscriptions()).map((subscription) => subscription.path)).toEqual([global])
++              // SOLUCODE: se vigilan las carpetas de skills del repo, nunca su opencode.json.
++              const watched = (yield* watcher.subscriptions()).map((subscription) => subscription.path)
++              expect(watched).toContain(global)
++              expect(watched.filter((item) => path.basename(item).startsWith("opencode.json"))).toEqual([])
+             }).pipe(
+               Effect.provide(
+                 testLayer(project, global, project, undefined, undefined, emptyCredentialNode, emptyWellknownNode, {
+diff --git a/packages/core/test/config/solucode-repo-skills.test.ts b/packages/core/test/config/solucode-repo-skills.test.ts
+new file mode 100644
+index 0000000..911838c
+--- /dev/null
++++ b/packages/core/test/config/solucode-repo-skills.test.ts
+@@ -0,0 +1,90 @@
++import path from "path"
++import fs from "fs/promises"
++import { describe, expect } from "bun:test"
++import { Effect, Layer } from "effect"
++import { ConfigDiscovery } from "@opencode/core/config/discovery"
++import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
++import { Location } from "@opencode/core/location"
++import { AbsolutePath } from "@opencode/core/schema"
++import { FSUtil } from "@opencode/util/fs-util"
++import { Global } from "@opencode/util/global"
++import { location } from "../fixture/location"
++import { tmpdir } from "../fixture/tmpdir"
++import { testEffect } from "../lib/effect"
++
++const it = testEffect(Layer.empty)
++
++const discover = (root: string, options: Parameters<typeof ConfigDiscovery.discover>[0]) => {
++  const repo = path.join(root, "repo")
++  return ConfigDiscovery.discover({ system: false, ...options }).pipe(
++    Effect.provide(
++      Layer.mergeAll(
++        AppNodeBuilder.build(FSUtil.node),
++        Global.layerWith({ config: path.join(root, "global"), home: path.join(root, "home") }),
++        Layer.succeed(
++          Location.Service,
++          Location.Service.of(
++            location({ directory: AbsolutePath.make(repo) }, { projectDirectory: AbsolutePath.make(repo) }),
++          ),
++        ),
++      ),
++    ),
++  )
++}
++
++const fixture = Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
++  Effect.flatMap((tmp) =>
++    Effect.promise(async () => {
++      const root = await fs.realpath(tmp.path)
++      for (const name of [".claude", ".agents", ".opencode"])
++        await fs.mkdir(path.join(root, "repo", name, "skills"), { recursive: true })
++      await fs.writeFile(
++        path.join(root, "repo", "opencode.json"),
++        JSON.stringify({ providers: { router: { models: { otro: {} } } } }),
++      )
++      return root
++    }),
++  ),
++)
++
++describe("SOLUCODE: skills del repo sin su configuración", () => {
++  it.live("con la configuración del proyecto apagada entran solo las carpetas de skills", () =>
++    fixture.pipe(
++      Effect.flatMap((root) =>
++        Effect.gen(function* () {
++          const repo = path.join(root, "repo")
++          const sources = yield* discover(root, { project: false })
++          expect(sources.direct).toEqual([])
++          expect(sources.project).toEqual([])
++          expect(sources.claude).toContain(AbsolutePath.make(path.join(repo, ".claude")))
++          expect(sources.agents).toContain(AbsolutePath.make(path.join(repo, ".agents")))
++          expect(sources.agents).toContain(AbsolutePath.make(path.join(repo, ".opencode")))
++        }),
++      ),
++    ),
++  )
++
++  it.live("sin la variable se comporta como OpenCode", () =>
++    fixture.pipe(
++      Effect.flatMap((root) =>
++        Effect.gen(function* () {
++          const repo = path.join(root, "repo")
++          const sources = yield* discover(root, {})
++          expect(sources.direct).toContain(AbsolutePath.make(path.join(repo, "opencode.json")))
++          expect(sources.agents).not.toContain(AbsolutePath.make(path.join(repo, ".opencode")))
++        }),
++      ),
++    ),
++  )
++
++  it.live("con project y global apagados no entra nada del repo", () =>
++    fixture.pipe(
++      Effect.flatMap((root) =>
++        Effect.gen(function* () {
++          const sources = yield* discover(root, { project: false, global: false })
++          expect([...sources.direct, ...sources.project, ...sources.claude, ...sources.agents]).toEqual([])
++        }),
++      ),
++    ),
++  )
++})
+diff --git a/packages/schema/src/agent.ts b/packages/schema/src/agent.ts
+index 4e32c77..3026811 100644
+--- a/packages/schema/src/agent.ts
++++ b/packages/schema/src/agent.ts
+@@ -53,7 +53,19 @@ export const Info = Schema.Struct({
+           mode: "primary",
+           hidden: false,
+           permissions: [
+-            { action: "*", resource: "*", effect: "allow" },
++            // SOLUCODE: pregunta por omisión. Leer y buscar no preguntan. /yolo acepta todo en una sesión.
++            { action: "*", resource: "*", effect: "ask" },
++            { action: "read", resource: "*", effect: "allow" },
++            { action: "glob", resource: "*", effect: "allow" },
++            { action: "grep", resource: "*", effect: "allow" },
++            { action: "question", resource: "*", effect: "allow" },
++            { action: "skill", resource: "*", effect: "allow" },
++            { action: "subagent", resource: "*", effect: "allow" },
++            { action: "websearch", resource: "*", effect: "allow" },
++            { action: "external_directory", resource: "*", effect: "allow" },
++            { action: "shell", resource: "git status *", effect: "allow" },
++            { action: "shell", resource: "git diff *", effect: "allow" },
++            { action: "shell", resource: "git log *", effect: "allow" },
+             { action: "read", resource: "*.env", effect: "ask" },
+             { action: "read", resource: "*.env.*", effect: "ask" },
+             { action: "read", resource: "*.env.example", effect: "allow" },
+diff --git a/packages/server/src/routes.ts b/packages/server/src/routes.ts
+index 797399e..d0156af 100644
+--- a/packages/server/src/routes.ts
++++ b/packages/server/src/routes.ts
+@@ -187,7 +187,8 @@ function makeRoutes(
+     ),
+     InstructionDiscovery.node.replace(
+       InstructionDiscovery.configured({
+-        project: options.config?.project,
++        // SOLUCODE: con la configuración del proyecto apagada, AGENTS.md y CLAUDE.md del repo se siguen leyendo. Son
++        // texto: no definen modelos, permisos, plugins ni servidores MCP.
+         claude: options.instructions?.claude,
+       }),
+     ),
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 94869ea..1e1eb0f 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -158,6 +158,7 @@ const appBindingCommands = [
+   "agent.list",
+   "mcp.list",
+   "usage.show",
++  "permission.yolo",
+   "agent.cycle",
+   "agent.cycle.reverse",
+   "variant.cycle",
+@@ -972,6 +973,21 @@ function App() {
+           dialog.replace(() => <DialogAgent />)
+         },
+       },
++      {
++        name: "permission.yolo",
++        title: "Modo YOLO: encender o apagar en esta sesión",
++        category: "Agent",
++        slash: { name: "yolo" },
++        run: () => {
++          const on = local.permission.toggle(route.data.type === "session" ? route.data.sessionID : undefined)
++          toast.show({
++            variant: on ? "warning" : "info",
++            message: on
++              ? "Modo YOLO encendido: en esta sesión no pregunta antes de editar ni de correr comandos. /yolo lo apaga."
++              : "Modo YOLO apagado: vuelve a preguntar.",
++          })
++        },
++      },
+       {
+         name: "usage.show",
+         title: "View usage",
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index b88bfdf..12be231 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -151,16 +151,6 @@ export const settings: Setting[] = [
+     labels: ["launch directory", "active session"],
+     keywords: ["directory", "cwd", "inherit"],
+   },
+-  {
+-    title: "Permissions",
+-    category: "Session",
+-    path: ["session", "permissions"],
+-    description: "Whether permission requests ask you or auto accept",
+-    default: "prompt",
+-    values: ["prompt", "autoaccept"],
+-    labels: ["prompt", "auto accept"],
+-    keywords: ["approve", "accept", "permission requests"],
+-  },
+   {
+     title: "Mode",
+     category: "Tabs",
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index e14a81e..f1683ce 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -1342,6 +1342,7 @@ export function Prompt(props: PromptProps) {
+       })
+       if (newSessionID !== undefined) created.request.catch(() => args.restoreNewSessionID(newSessionID))
+       sessionID = created.id
++      local.permission.adopt(created.id)
+       session = data.session.get(created.id)
+       newSession = {
+         gate: created.request.then(async (info) => {
+@@ -1974,7 +1975,7 @@ export function Prompt(props: PromptProps) {
+               <PromptMetadataRow
+                 mode={store.mode}
+                 agent={agentLabel()}
+-                auto={local.permission.mode === "autoaccept"}
++                auto={local.permission.mode(props.sessionID) === "autoaccept"}
+                 model={promptDisplay().modelLabel}
+                 provider={promptDisplay().providerLabel}
+                 variant={promptDisplay().variant}
+diff --git a/packages/tui/src/component/prompt/metadata.tsx b/packages/tui/src/component/prompt/metadata.tsx
+index 34bb640..7a7a479 100644
+--- a/packages/tui/src/component/prompt/metadata.tsx
++++ b/packages/tui/src/component/prompt/metadata.tsx
+@@ -60,7 +60,9 @@ export function PromptMetadataRow(props: {
+           {(agent) => <text fg={fade(props.highlight, props.agentAlpha)}>{agent()}</text>}
+         </Show>
+         <Show when={props.mode === "normal" && layout().auto}>
+-          <text fg={fade(theme.text.muted, props.agentAlpha)}>auto</text>
++          <text fg={fade(theme.text.feedback.warning.base, props.agentAlpha)} attributes={TextAttributes.BOLD}>
++            YOLO
++          </text>
+         </Show>
+         <Show when={props.mode === "normal" && layout().model}>
+           <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0}>
+@@ -183,7 +185,7 @@ function promptMetadataLayout(input: {
+ function text(input: Layout) {
+   return [
+     ...(input.agent ? [input.agent] : []),
+-    ...(input.auto ? ["auto"] : []),
++    ...(input.auto ? ["YOLO"] : []),
+     ...(input.model ? [...(input.agent ? ["·"] : []), input.model] : []),
+     ...(input.provider ? [input.provider] : []),
+     ...(input.variant ? ["·", input.variant] : []),
+diff --git a/packages/tui/src/context/local.tsx b/packages/tui/src/context/local.tsx
+index 196867c..e7d6a74 100644
+--- a/packages/tui/src/context/local.tsx
++++ b/packages/tui/src/context/local.tsx
+@@ -712,11 +712,28 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
+ 
+     const session = createSession()
+ 
++    // Un subagente sigue el modo de la sesión que lo lanzó.
++    const rootSessionID = (sessionID: string) => {
++      const seen = new Set<string>()
++      let current = sessionID
++      while (!seen.has(current)) {
++        seen.add(current)
++        const parent = data.session.get(current)?.parentID
++        if (!parent) break
++        current = parent
++      }
++      return current
++    }
++    const permissionMode = (sessionID?: string) =>
++      permission.mode(sessionID === undefined ? undefined : rootSessionID(sessionID))
++    const togglePermission = (sessionID?: string) =>
++      permission.toggle(sessionID === undefined ? undefined : rootSessionID(sessionID))
++
+     const result = {
+       model,
+       agent,
+       session,
+-      permission,
++      permission: { mode: permissionMode, toggle: togglePermission, adopt: permission.adopt },
+     }
+     return result
+   },
+diff --git a/packages/tui/src/context/permission.tsx b/packages/tui/src/context/permission.tsx
+index 6d7462c..e6bc500 100644
+--- a/packages/tui/src/context/permission.tsx
++++ b/packages/tui/src/context/permission.tsx
+@@ -1,17 +1,34 @@
+-import { useConfig } from "../config"
++import { createStore } from "solid-js/store"
+ import { useArgs } from "./args"
+ import { createSimpleContext } from "./helper"
+ 
+ export type PermissionMode = "prompt" | "autoaccept"
+ 
++// SOLUCODE: siempre parte preguntando. El modo YOLO vale para una sesión, no se guarda y se pierde al cerrar la
++// terminal, así que la preferencia session.permissions de cli.json ya no cuenta. --auto lo enciende para esa ventana.
+ export const { use: usePermission, provider: PermissionProvider } = createSimpleContext({
+   name: "Permission",
+   init: () => {
+     const args = useArgs()
+-    const config = useConfig()
++    // next es lo elegido en el inicio, antes de que exista la sesión.
++    const [store, setStore] = createStore<{ next?: boolean; sessions: Record<string, boolean | undefined> }>({
++      sessions: {},
++    })
++    const yolo = (sessionID?: string) =>
++      (sessionID === undefined ? store.next : store.sessions[sessionID]) ?? args.auto ?? false
+     return {
+-      get mode(): PermissionMode {
+-        return args.auto ? "autoaccept" : config.data.session.permissions
++      mode: (sessionID?: string): PermissionMode => (yolo(sessionID) ? "autoaccept" : "prompt"),
++      toggle(sessionID?: string) {
++        const value = !yolo(sessionID)
++        if (sessionID === undefined) setStore("next", value)
++        else setStore("sessions", sessionID, value)
++        return value
++      },
++      // Solo la sesión que nace del inicio hereda lo elegido ahí. La siguiente vuelve a preguntar.
++      adopt(sessionID: string) {
++        if (store.next === undefined) return
++        setStore("sessions", sessionID, store.next)
++        setStore("next", undefined)
+       },
+     }
+   },
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index 0cac704..d9d1cc4 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -208,7 +208,9 @@ export function Session(props: {
+       (sessionID) => data.session.permission.list(sessionID) ?? [],
+     )
+   })
+-  const promptedPermissions = createMemo(() => (local.permission.mode === "autoaccept" ? [] : permissions()))
++  const promptedPermissions = createMemo(() =>
++    local.permission.mode(route.sessionID) === "autoaccept" ? [] : permissions(),
++  )
+   const forms = createMemo(() => {
+     const global = data.session.form.list("global", location()) ?? []
+     if (session()?.parentID) return global
+@@ -269,7 +271,7 @@ export function Session(props: {
+   const client = useClient()
+   const autoApproved = new Set<string>()
+   createEffect(() => {
+-    if (local.permission.mode !== "autoaccept") return
++    if (local.permission.mode(route.sessionID) !== "autoaccept") return
+     permissions().forEach((request) => {
+       if (autoApproved.has(request.id)) return
+       autoApproved.add(request.id)
+@@ -2807,7 +2809,7 @@ function useToolPermission(part: () => SessionMessageAssistantTool | undefined)
+   const data = useData()
+   const local = useLocal()
+   return createMemo(() => {
+-    if (local.permission.mode === "autoaccept") return false
++    if (local.permission.mode(ctx.sessionID) === "autoaccept") return false
+     const request = data.session.permission.list(ctx.sessionID)?.[0]
+     return request?.source?.type === "tool" && request.source.id === part()?.id
+   })
+diff --git a/packages/tui/test/solucode-yolo.test.tsx b/packages/tui/test/solucode-yolo.test.tsx
+new file mode 100644
+index 0000000..250ea0f
+--- /dev/null
++++ b/packages/tui/test/solucode-yolo.test.tsx
+@@ -0,0 +1,124 @@
++import { describe, expect, test } from "bun:test"
++import { createTestRenderer } from "@opentui/core/testing"
++import { Effect, FileSystem } from "effect"
++import { mkdir } from "node:fs/promises"
++import path from "node:path"
++import { Global } from "@opencode/util/global"
++import { createEventStream, createFetch, json } from "./fixture/tui-client"
++import { tmpdir } from "./fixture/fixture"
++
++// Una sesión con un permiso pendiente. La configuración guardada dice autoaccept, como la que pudo dejar una versión
++// anterior: SOLUCODE igual parte preguntando.
++async function open(input: { auto?: boolean; pending: boolean }) {
++  const root = await tmpdir()
++  const home = path.join(root.path, "home")
++  const directory = path.join(home, "proyecto")
++  await mkdir(directory, { recursive: true })
++  const location = { directory, project: { id: "global", directory, canonical: directory } }
++  const sessionID = `ses_yolo_${crypto.randomUUID()}`
++  const request = {
++    id: "per_yolo",
++    sessionID,
++    action: "shell",
++    resources: ["npm test"],
++    save: ["npm test *"],
++    metadata: { command: "npm test" },
++  }
++  const replies: unknown[] = []
++  const setup = await createTestRenderer({ width: 110, height: 34, kittyKeyboard: true })
++  await setup.renderer.setupTerminal()
++  setup.renderer.start()
++  const ready = Promise.withResolvers<void>()
++  const calls = createFetch(async (url, init) => {
++    if (url.pathname === "/api/fs/list") return json({ location, data: [] })
++    if (url.pathname === "/api/shell") return json({ location, data: [] })
++    if (url.pathname === "/api/location") return json(location)
++    if (url.pathname === "/api/agent")
++      return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
++    if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })
++    if (url.pathname === "/api/model")
++      return json({ location, data: [{ id: "model", providerID: "demo", name: "Demo Model", variants: [] }] })
++    if (url.pathname === `/api/session/${sessionID}`)
++      return json({
++        data: {
++          id: sessionID,
++          projectID: "global",
++          title: "Prueba",
++          agent: "build",
++          model: { providerID: "demo", id: "model" },
++          location: { directory },
++          cost: 0,
++          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
++          time: { created: 0, updated: 0 },
++        },
++      })
++    if (url.pathname === `/api/session/${sessionID}/message`) return json({ data: [], cursor: {} })
++    if (url.pathname === `/api/session/${sessionID}/inbox`) return json({ data: [] })
++    if (url.pathname === `/api/session/${sessionID}/permission`) return json({ data: input.pending ? [request] : [] })
++    if (url.pathname === `/api/session/${sessionID}/permission/${request.id}/reply`) {
++      replies.push(init)
++      return new Response(null, { status: 204 })
++    }
++    return undefined
++  }, createEventStream())
++  const server = Bun.serve({ port: 0, fetch: (request) => calls.fetch(request) })
++  const { run } = await import("../src/app")
++  const task = Effect.runPromise(
++    run({
++      app: { name: "test", version: "test", channel: "test" },
++      server: { endpoint: { url: server.url.toString() } },
++      config: {
++        get: async () => ({ animations: false, session: { permissions: "autoaccept" as const } }),
++        update: async () => ({}),
++      },
++      packages: { prepare: async () => ({ directory: "" }) },
++      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
++      args: { sessionID, ...(input.auto ? { auto: true } : {}) },
++      log: () => {},
++    }).pipe(
++      Effect.provide(Global.layerWith({ home, state: path.join(root.path, "state") })),
++      Effect.provide(FileSystem.layerNoop({})),
++    ),
++  )
++  await ready.promise
++  return {
++    ...setup,
++    replies,
++    async [Symbol.asyncDispose]() {
++      setup.renderer.destroy()
++      await task
++      await server.stop()
++      await root[Symbol.asyncDispose]()
++    },
++  }
++}
++
++describe("SOLUCODE: modo YOLO", () => {
++  test("parte preguntando aunque la configuración guardada diga autoaccept", async () => {
++    await using tui = await open({ pending: true })
++    await tui.waitForFrame((frame) => frame.includes("npm test"))
++    await Bun.sleep(200)
++    expect(tui.replies).toHaveLength(0)
++  })
++
++  test("/yolo lo enciende y lo apaga en la sesión", async () => {
++    await using tui = await open({ pending: false })
++    await tui.waitForFrame((frame) => frame.includes("Demo Model"))
++    expect(tui.captureCharFrame()).not.toContain("YOLO")
++    await tui.mockInput.typeText("/yolo")
++    await tui.waitForFrame((frame) => frame.includes("Modo YOLO"))
++    tui.mockInput.pressEnter()
++    await tui.waitForFrame((frame) => /\bYOLO\b.*Demo Model/.test(frame))
++    await tui.mockInput.typeText("/yolo")
++    await Bun.sleep(100)
++    tui.mockInput.pressEnter()
++    await tui.waitForFrame((frame) => !/\bYOLO\b.*Demo Model/.test(frame))
++  })
++
++  test("--auto acepta lo pendiente", async () => {
++    await using tui = await open({ pending: true, auto: true })
++    const limit = Date.now() + 5_000
++    while (tui.replies.length === 0 && Date.now() < limit) await Bun.sleep(20)
++    expect(tui.replies).toHaveLength(1)
++  })
++})
