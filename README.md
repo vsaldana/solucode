@@ -106,9 +106,10 @@ texto lo baja, y lo siguiente que crece lo vuelve a subir. Desde `.15`:
 
 El código está en `packages/tui/src/routes/session/reading-floor.ts` y las pruebas en
 `packages/tui/test/solucode-texto-fijo.test.tsx`. En la primera, sin el cambio, el texto baja cuatro líneas al
-responder un permiso y otras cuatro al terminar una edición. Las otras cuatro comprueban que el panel lateral, la
-navegación, el composer y el salto al primer mensaje no dejan la conversación en blanco. Las sumó una revisión
-independiente, que encontró esos casos antes de publicar.
+responder un permiso y otras cuatro al terminar una edición. Las otras cinco cubren el panel lateral, la navegación, una
+conversación corta, el composer y el salto al primer mensaje. Son los casos que encontraron dos revisiones
+independientes antes de publicar, en que la pantalla quedaba en blanco, el texto se salía o la navegación no
+funcionaba.
 
 ## Saludo al abrir
 
