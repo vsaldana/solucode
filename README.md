@@ -17,7 +17,7 @@ Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y la
 - pregunta antes de editar y de correr comandos, y `/yolo` acepta todo en una sesión (ver «Permisos»).
 - carga `AGENTS.md`, `CLAUDE.md` y las skills del repo, pero no su configuración (ver «Instrucciones y skills del repo»).
 - mientras el agente trabaja, lo que se está leyendo no baja (sección Lectura estable).
-- busca primero en la carpeta de trabajo, no recorre discos ni carpetas enteras, y un comando espera a lo más 120 segundos antes de pasar al fondo (sección Búsquedas acotadas).
+- busca primero en la carpeta de trabajo, no recorre discos ni carpetas enteras, y un comando en primer plano se detiene a los 120 segundos como máximo y devuelve lo que alcanzó a mostrar (sección Búsquedas acotadas).
 
 ## Solo la terminal
 
@@ -147,38 +147,58 @@ propio modelo, y mientras corrían no aparecía nada nuevo en pantalla. Las resp
 Desde `.17`:
 
 - Las instrucciones del sistema traen la sección `# Searching for files`. Le piden al modelo:
-  - buscar primero en la carpeta de trabajo, con las herramientas de búsqueda;
+  - buscar primero en la carpeta de trabajo, con las herramientas de búsqueda
   - fuera de ella, no recorrer un disco, la carpeta personal, OneDrive, Temp ni otro árbol grande, sino una carpeta
-    puntual y con profundidad limitada;
-  - no entrar a nada que empiece con `NoClaude`;
+    puntual y con profundidad limitada
+  - no entrar a nada que empiece con `NoClaude`
   - preguntar a la persona después de tres búsquedas que no encuentran un archivo o carpeta, o contar lo que probó
-    si no puede preguntar;
-  - no lanzar otra búsqueda mientras un comando que pasó al fondo sigue corriendo;
-  - avisar en una línea antes de un comando que puede tardar.
+    si no puede preguntar
+  - si una búsqueda se detuvo por su plazo, no repetirla igual, no ampliarla ni pasarla al fondo, sino acotarla a una
+    carpeta o a menos profundidad
+  - avisar en una línea antes de un comando que puede tardar
 
   Va en `packages/core/src/session/runner/prompt/system.txt`, que usan Modelo Normal y Modelo Pro en Build, General y
   la compactación, porque `normal` y `pro` no calzan con ningún prompt propio de OpenCode. Explore tiene su prompt
   propio y lleva las tres primeras reglas en `packages/core/src/plugin/agent.ts`. Los prompts de GPT, Kimi, Trinity y
   Muse no la traen.
-- Un comando en primer plano espera a lo más 120 segundos, aunque el modelo pida más. Era el plazo por omisión de
-  OpenCode y es el mismo de Reasonix (`bash_timeout_seconds`). Lo que cambia es que el modelo ya no puede pedir 5 o
-  10 minutos. Al vencer, el comando no se detiene: pasa al fondo y el modelo recibe el aviso de siempre, con el
-  resultado cuando termine. El esquema no declara un máximo, para que un modelo que pide más no reciba un error.
-  Va en `packages/core/src/tool/plugin/shell.ts`.
+- Un comando en primer plano corre a lo más 120 segundos, aunque el modelo pida más. Era el plazo por omisión de
+  OpenCode y es el mismo de Reasonix (`bash_timeout_seconds`). El modelo ya no puede pedir 5 o 10 minutos. El esquema
+  no declara un máximo, para que un modelo que pide más no reciba un error.
+- Al vencer el plazo, el comando se detiene. En OpenCode pasaba al fondo y seguía corriendo, y el modelo podía lanzar
+  otro al lado. Ahora el shell lo detiene con su árbol de procesos, como hace Reasonix. El modelo recibe lo que el
+  comando alcanzó a mostrar y un aviso propio. El aviso le dice que no lo repita igual, que lo acote a una carpeta o a
+  menos profundidad, y que un build, una suite de pruebas o un servidor van con `background: true`. Si la persona
+  detuvo el comando, el aviso es el de siempre. La descripción de la herramienta y la del parámetro `timeout` dicen
+  que el comando se detiene. La del plazo pide uno bajo cuando el costo es incierto, como un recorrido amplio del
+  disco, y avisa que lo recogido hasta ahí se devuelve igual. Mientras corre, el comando sigue en el bloque de trabajos
+  de la interfaz, y la persona puede detenerlo o pasarlo al fondo. Su plazo queda guardado en el daemon: si el
+  servidor se reinicia o traspasa el daemon, el servidor siguiente lo detiene a la misma hora. Va en
+  `packages/core/src/tool/plugin/shell.ts`.
 
-Lo que no cubre: los comandos de fondo, Code Mode y las automatizaciones conservan su plazo. Un plugin con el hook
-`shell.create.before` puede fijar otro plazo, porque el tope se aplica antes. Con `experimental.full_codemode`
-encendido, las llamadas directas corren como Code Mode y no tienen tope. La regla de `NoClaude` es solo una
-instrucción: `read`, `glob` y `grep` no la bloquean.
+Lo que no cubre: los comandos con `background: true`, Code Mode y las automatizaciones siguen como en OpenCode. En
+Code Mode un comando que vence pasa al fondo. En una automatización se detiene y la llamada falla. Un plugin con el
+hook `shell.create.before` puede fijar otro plazo, porque el tope se aplica antes. Con `experimental.full_codemode`
+encendido, las llamadas directas corren como Code Mode: no tienen tope y pasan al fondo. Tras un reinicio, la llamada
+que esperaba queda como pasada al fondo, y al vencer el plazo el aviso es el de OpenCode, que sugiere un plazo mayor.
+La regla de `NoClaude` es solo una instrucción: `read`, `glob` y `grep` no la bloquean.
 
 Las pruebas están en `packages/core/test/session-system-prompt.test.ts`, `agent.test.ts`, `plugin/optimize.test.ts`
-(`normal` y `pro` siguen con el prompt por omisión) y `tool-shell.test.ts` («caps a longer foreground timeout at 120
-seconds» y «caps only the foreground timeout the model asks for», que revisa que el fondo conserve su plazo). Las
-cuatro nuevas fallan sin el cambio. `script/probar.sh` corre las de la herramienta solo en Linux: en Windows el guion
-usa bash y esas pruebas arman comandos de PowerShell. Corridas desde PowerShell en Windows, de las 374 pruebas de los
-cinco archivos tocados o relacionados pasan 349 y se omiten 25. Antes de publicar lo leyó una revisión independiente.
-Sus hallazgos quedaron corregidos: Explore no traía la regla, con 60 segundos los builds de 1 a 2 minutos pasaban al
-fondo, y algunas frases chocaban si la carpeta de trabajo estaba dentro del perfil o de OneDrive.
+(`normal` y `pro` siguen con el prompt por omisión) y `tool-shell.test.ts`. En esta última, cuatro pruebas nuevas
+revisan que un comando directo se detiene con su salida parcial y el aviso nuevo, que uno con `background: true` sigue
+corriendo, que en Code Mode el mismo plazo lo pasa al fondo y que el plazo queda guardado para un reinicio. Se
+reescribieron para el comportamiento nuevo «caps a longer foreground timeout at 120 seconds», de SOLUCODE, y «treats a
+foreground timeout of zero as the default timeout», de OpenCode. «caps only the foreground timeout the model asks for»
+no cambió. Cuatro de OpenCode que prueban el paso al fondo de un comando directo se movieron a Code Mode, donde ese
+paso sigue: «moves a foreground timeout to the background and delivers its original process result once», «preserves
+a timeout-promoted command's eventual failure», «still cancels a timeout-promoted shell through its existing job
+handle» y «records which call waits on a daemon command, and keeps no timeout for a restart». Las nuevas y las
+reescritas fallan sin el cambio. `script/probar.sh` corre las de la herramienta solo en Linux: en Windows el guion usa
+bash y esas pruebas arman comandos de PowerShell. Corridas desde PowerShell en Windows, de las 378 pruebas de los
+cinco archivos tocados o relacionados pasan 353 y se omiten 25. Las de reinicio y traspaso (`shell-restart.test.ts`,
+`session-execution.test.ts`, `shell.test.ts` y `job.test.ts`) pasan 94 y se omite 1. La primera versión, la que
+pasaba el comando al fondo, la leyó una revisión independiente antes de publicarse. Sus hallazgos quedaron
+corregidos: Explore no traía la regla, con 60 segundos los builds de 1 a 2 minutos pasaban al fondo, y algunas frases
+chocaban si la carpeta de trabajo estaba dentro del perfil o de OneDrive.
 
 ## Actividad durante la ejecución
 

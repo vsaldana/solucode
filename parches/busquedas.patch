@@ -13,7 +13,7 @@ index 3686ba7..6caec7a 100644
  Complete the user's search request efficiently and report your findings clearly.`
  
 diff --git a/packages/core/src/session/runner/prompt/system.txt b/packages/core/src/session/runner/prompt/system.txt
-index 787e805..90c8a4b 100644
+index 787e805..001c76f 100644
 --- a/packages/core/src/session/runner/prompt/system.txt
 +++ b/packages/core/src/session/runner/prompt/system.txt
 @@ -14,3 +14,11 @@ ${OPENCODE_TOOL_GUIDANCE}
@@ -26,22 +26,32 @@ index 787e805..90c8a4b 100644
 +- Outside the working directory, never search a whole drive (such as `C:\`, `D:\` or `/`), the user's home or profile folder, OneDrive, temporary folders or any other large tree recursively. Such a search takes minutes, and the user sees nothing new while it runs. Pick one specific folder and limit the depth.
 +- Never open, list, read or search inside a folder or file whose name starts with `NoClaude`, in any capitalization, and ignore it if it shows up in a result.
 +- If three searches do not find a file or folder you were asked to locate, stop and ask the user where it is instead of widening the search. If you cannot ask, report what you tried.
-+- While a command that moved to the background is still running, do not start another search.
++- A shell command still running at its timeout is stopped. If a search was stopped, do not rerun it as it is, widen it or run it in the background: narrow it to one specific folder or a smaller depth.
 +- Before a shell command that may take more than a few seconds, tell the user in one short line what it does.
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index ccccf26..7d6390f 100644
+index ccccf26..fb89840 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
 @@ -27,6 +27,8 @@ import { ShellResult } from "../../shell/result.js"
  import { toolFailure } from "../runtime.js"
  
  export const name = "shell"
-+// SOLUCODE: this is also the most a foreground command waits, whatever the model asks for. A longer one moves to
-+// the background, so the model gets control back instead of leaving the user minutes without anything new on screen.
++// SOLUCODE: this is also the most a foreground command runs, whatever the model asks for. A longer one is stopped,
++// so the model gets control back instead of leaving the user minutes without anything new on screen.
  export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
  const CODE_MODE_TIMEOUT_MS = 10 * 60 * 1_000
  // How long a call the user interrupted waits for its stopped command to exit before settling with the output so far.
-@@ -56,9 +58,11 @@ const description = (shell?: string, codeMode = false) =>
+@@ -50,24 +52,34 @@ const description = (shell?: string, codeMode = false) =>
+     "Prefer dedicated tools over shell commands when possible.",
+     "When output is large, the full result is saved to a file and a truncated preview is returned.",
+     "Rely on automatic truncation unless filtering the output is more useful.",
+-    "Commands still running after their timeout move to the background.",
++    // SOLUCODE: outside Code Mode a foreground command is stopped at its timeout instead.
++    codeMode
++      ? "Commands still running after their timeout move to the background."
++      : "A foreground command still running after its timeout is stopped, and you get the output it printed until then.",
+     // Code Mode has no background parameter.
+     ...(codeMode ? [] : ["Background commands return immediately, and you will be notified when they complete."]),
      "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
    ].join(" ")
  
@@ -50,12 +60,18 @@ index ccccf26..7d6390f 100644
    Schema.optionalKey(NonNegativeInt).annotate({
 -    description: `Optional timeout in milliseconds (default ${foreground}). When it expires, a foreground command moves to the background and a background command is stopped.`,
 +    description: capped
-+      ? `Optional timeout in milliseconds (default and maximum ${foreground} for a foreground command). When it expires, a foreground command moves to the background and a background command is stopped.`
++      ? `Optional timeout in milliseconds (default and maximum ${foreground} for a foreground command). When it expires, the command is stopped. Use a low timeout when the cost is unpredictable, such as a broad filesystem walk: the output collected before the timeout is still returned.`
 +      : `Optional timeout in milliseconds (default ${foreground}). When it expires, a foreground command moves to the background and a background command is stopped.`,
    })
  
++// SOLUCODE: what the model gets for a foreground command stopped at its timeout. It replaces ShellResult's notice,
++// whose advice to rerun with a larger timeout the cap no longer allows.
++const stoppedNotice = (timeout: number) =>
++  `Command stopped after its timeout of ${timeout / 1_000} seconds. The output above is what it printed before that. Do not rerun it as it is: narrow it to one folder or a smaller depth, or run a build, a test suite or a server with background: true.`
++
  export const Input = Schema.Struct({
-@@ -67,7 +71,7 @@ export const Input = Schema.Struct({
+   command: Schema.String.annotate({ description: "Shell command string to execute" }),
+   workdir: Schema.optionalKey(Schema.String).annotate({
      description:
        "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
    }),
@@ -64,19 +80,119 @@ index ccccf26..7d6390f 100644
    background: Schema.optionalKey(Schema.Boolean).annotate({
      description:
        "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
-@@ -435,7 +439,11 @@ export const Plugin = {
+@@ -114,18 +126,24 @@ type Output = ReturnType<typeof ShellResult.output> & {
+   pid?: number
+ }
+ 
+-const resultMessages = (output: Output, timeout?: number) => {
+-  const notice = output.status === "running" ? BACKGROUND_INSTRUCTION : ShellResult.notice(output, timeout)
++// `stops`: the command is stopped at its timeout instead of moving to the background (SOLUCODE).
++const resultMessages = (output: Output, timeout?: number, stops = false) => {
++  const notice =
++    output.status === "running"
++      ? BACKGROUND_INSTRUCTION
++      : stops && timeout && output.timeout && output.killed === undefined
++        ? stoppedNotice(timeout)
++        : ShellResult.notice(output, timeout)
+   return [...(output.output ? [output.output] : []), ...(notice ? [notice] : [])]
+ }
+ 
+-const toolResult = (output: Output, timeout?: number) => {
++const toolResult = (output: Output, timeout?: number, stops = false) => {
+   return {
+     output: {
+       ...Struct.omit(output, ["exit", "status", "truncated", "timeout"]),
+       exitCode: output.exit ?? null,
+     },
+-    content: resultMessages(output, timeout).map((text) => ({
++    content: resultMessages(output, timeout, stops).map((text) => ({
+       type: "text" as const,
+       text,
+     })),
+@@ -221,6 +239,8 @@ const startJob = Effect.fnUntraced(function* (
+     readonly background?: boolean
+     readonly notificationID?: SessionMessage.ID
+     readonly timeout?: () => number
++    // SOLUCODE: its timeout stops it, so the job's text carries the same notice as the call's result.
++    readonly stops?: boolean
+   },
+ ) {
+   const info = input.info
+@@ -241,7 +261,7 @@ const startJob = Effect.fnUntraced(function* (
+     background: input.background,
+     run: finished(shell, info).pipe(
+       Effect.tap((output) => Deferred.succeed(settled, output)),
+-      Effect.map((output) => resultMessages(output, input.timeout?.()).join("\n\n")),
++      Effect.map((output) => resultMessages(output, input.timeout?.(), input.stops).join("\n\n")),
+       // Interrupting the job (its registry closing) stops the command too, unless the server is handing its daemon
+       // over: then the command keeps running for the next server.
+       Effect.onInterrupt(() =>
+@@ -435,9 +455,18 @@ export const Plugin = {
              // Code Mode input has no background parameter.
              const background = "background" in input && input.background === true
              // A foreground timeout of 0 falls back to the default, so a call can't block until the command exits.
 -            const foreground = input.timeout || (context.codemode ? CODE_MODE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
 +            // SOLUCODE: outside Code Mode a longer foreground timeout is capped at the default. The schema has no
-+            // maximum, so a model that asks for more is not rejected: it just waits less.
++            // maximum, so a model that asks for more is not rejected: its command is just stopped sooner.
 +            const foreground = context.codemode
 +              ? input.timeout || CODE_MODE_TIMEOUT_MS
 +              : Math.min(input.timeout || DEFAULT_TIMEOUT_MS, DEFAULT_TIMEOUT_MS)
              const timeout = background ? (input.timeout ?? 0) : foreground
              let finalTimeout = timeout
++            // SOLUCODE: outside Code Mode and automations, a foreground command is stopped at its timeout and the
++            // call returns what it printed, instead of moving it to the background, where it kept running and the
++            // model could start another one beside it. Its job stays, so the user can still stop it or move it to
++            // the background.
++            const stops = !background && !context.codemode && context.automation === undefined
              // Uninterruptible from spawning to blocking, so an interrupt cannot orphan a started command.
+             return Effect.uninterruptibleMask((restore) =>
+               Effect.gen(function* () {
+@@ -460,7 +489,7 @@ export const Plugin = {
+                 // An automation's code has nobody to hear how a backgrounded command ends. There a timeout stops the
+                 // command and fails the call, and the command gets no job the session could move to the background or
+                 // be told about.
+-                const timeoutBackgrounds = !background && context.automation === undefined
++                const timeoutBackgrounds = !background && context.automation === undefined && !stops
+                 return yield* Effect.gen(function* () {
+                   const workingDirectory = yield* currentWorkingDirectory
+                   // The same default `Shell.create` gives the hooks, so `prepare` can tell whether one moved it.
+@@ -486,6 +515,8 @@ export const Plugin = {
+                       shell: yield* compatibleShell,
+                       // The call in the transcript that started the command, so clients can tell whose it is.
+                       metadata: { sessionID: context.sessionID, callID: (yield* CodeModeTool.Parent) ?? context.id },
++                      // SOLUCODE: a command that `stops` keeps its deadline, so a server that takes it over after a
++                      // restart still stops it then.
+                       waited: timeoutBackgrounds,
+                       toolCall: {
+                         sessionID: context.sessionID,
+@@ -522,6 +553,7 @@ export const Plugin = {
+                     sessionID: context.sessionID,
+                     info,
+                     timeout: () => finalTimeout,
++                    stops,
+                   })
+                   // Stopped while the command was starting: stop it now.
+                   if (yield* Deferred.isDone(stopped)) return yield* cancelled(info, job.id)
+@@ -533,8 +565,9 @@ export const Plugin = {
+                   }
+ 
+                   const waiting = jobs.block({ id: job.id, sessionID: context.sessionID })
++                  // SOLUCODE: a command that `stops` needs no wait of its own: the shell stops it at its timeout.
+                   const blocked =
+-                    finalTimeout > 0
++                    timeoutBackgrounds && finalTimeout > 0
+                       ? waiting.pipe(
+                           Effect.timeoutOption(finalTimeout),
+                           Effect.flatMap((result) =>
+@@ -585,7 +618,7 @@ export const Plugin = {
+                 "gen_ai.tool.call.id": context.id,
+                 ...(background ? { "opencode.shell.background": true } : {}),
+               }),
+-              Effect.map((output) => toolResult(output, finalTimeout)),
++              Effect.map((output) => toolResult(output, finalTimeout, stops)),
+               Effect.mapError(toolFailure(`Unable to execute command: ${input.command}`)),
+             )
+           },
 diff --git a/packages/core/test/agent.test.ts b/packages/core/test/agent.test.ts
 index 51fc691..6395808 100644
 --- a/packages/core/test/agent.test.ts
@@ -108,7 +224,7 @@ index 7625a54..be7bc50 100644
  
        yield* Effect.forEach(
 diff --git a/packages/core/test/session-system-prompt.test.ts b/packages/core/test/session-system-prompt.test.ts
-index 874c172..ef72159 100644
+index 874c172..5671ad2 100644
 --- a/packages/core/test/session-system-prompt.test.ts
 +++ b/packages/core/test/session-system-prompt.test.ts
 @@ -6,3 +6,13 @@ test("renders the default system prompt instructions", () => {
@@ -123,45 +239,240 @@ index 874c172..ef72159 100644
 +  expect(prompt).toContain("Outside the working directory, never search a whole drive (such as `C:\\`")
 +  expect(prompt).toContain("`NoClaude`")
 +  expect(prompt).toContain("If three searches do not find a file or folder you were asked to locate, stop and ask")
-+  expect(prompt).toContain("do not start another search")
++  expect(prompt).toContain("If a search was stopped, do not rerun it as it is, widen it or run it in the background")
 +})
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index ac6e806..3461d8b 100644
+index ac6e806..9d2e5b3 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
-@@ -1622,6 +1622,60 @@ describe("ShellTool", () => {
+@@ -271,8 +271,11 @@ const progressOverflowCommand = (bytes: number, release: string) =>
+   isWindows
+     ? `[Console]::Out.Write(('x' * ${bytes})); while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 50 }`
+     : `head -c ${bytes} /dev/zero | tr '\\0' 'x'; while [ ! -e '${release}' ]; do sleep 0.05; done`
++// SOLUCODE: what the model gets for a direct foreground command stopped at its timeout.
++const stoppedNotice = (seconds: number) =>
++  `Command stopped after its timeout of ${seconds} seconds. The output above is what it printed before that. Do not rerun it as it is: narrow it to one folder or a smaller depth, or run a build, a test suite or a server with background: true.`
+ 
+-const withSession = <A, E, R>(directory: string, body: (registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
++const withSession =<A, E, R>(directory: string, body: (registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
+   Effect.gen(function* () {
+     const sessions = yield* Session.Service
+     const location = Location.Ref.make({ directory: AbsolutePath.make(directory) })
+@@ -1483,7 +1486,10 @@ describe("ShellTool", () => {
+     { timeout: 15_000 },
+   )
+ 
+-  it.live("moves a foreground timeout to the background and delivers its original process result once", () =>
++  // SOLUCODE: a direct foreground command is now stopped at its timeout. Moving it to the background still happens in
++  // Code Mode, so this runs there. Called at the top level, the shell runs as a Code Mode call, so the call's result
++  // is checked as before.
++  codeModeIt.live("moves a foreground timeout to the background and delivers its original process result once", () =>
+     withTempDir((tmp) => {
+       reset()
+       return withSession(tmp.path, (registry) =>
+@@ -1565,7 +1571,8 @@ describe("ShellTool", () => {
      }),
    )
  
-+  // SOLUCODE: a model asked for 5 minutes on a recursive search of a whole drive, and the user saw nothing for minutes.
-+  it.effect("caps a longer foreground timeout at 120 seconds", () =>
-+    withTempDir((tmp) => {
-+      reset()
-+      return withSession(tmp.path, (registry) =>
-+        Effect.gen(function* () {
-+          const running = yield* executeTool(
-+            registry,
-+            call({ command: progressOverflowCommand(0, "release"), timeout: 300_000 }, "call-capped-timeout"),
-+          ).pipe(Effect.forkScoped({ startImmediately: true }))
-+          const result = yield* Fiber.join(running).pipe(
-+            Effect.raceFirst(
-+              Effect.forever(Effect.promise(() => Bun.sleep(20)).pipe(Effect.andThen(TestClock.adjust("10 seconds")))),
-+            ),
-+          )
-+          expect(result.content?.[0]).toMatchObject({
-+            type: "text",
-+            text: expect.stringContaining("did not finish within its timeout of 120 seconds"),
-+          })
-+          const id = ID.make(String(result.metadata?.shellID))
+-  it.live("preserves a timeout-promoted command's eventual failure", () =>
++  // SOLUCODE: in Code Mode, where a foreground timeout still moves the command to the background.
++  codeModeIt.live("preserves a timeout-promoted command's eventual failure", () =>
+     withTempDir((tmp) => {
+       reset()
+       return withSession(tmp.path, (registry) =>
+@@ -1593,36 +1600,207 @@ describe("ShellTool", () => {
+     }),
+   )
+ 
++  // SOLUCODE: starts a direct foreground call and keeps the ID of its command, which the result of a call stopped at its
++  // timeout does not name.
++  const startForeground = (registry: Tool.Interface, input: typeof ShellTool.Input.Type, id: string) =>
++    Effect.gen(function* () {
++      const started = yield* Deferred.make<string>()
++      const fiber = yield* executeTool(registry, {
++        ...call(input, id),
++        progress: (update) =>
++          typeof update.shellID === "string"
++            ? Deferred.succeed(started, update.shellID).pipe(Effect.asVoid)
++            : Effect.void,
++      }).pipe(Effect.forkScoped({ startImmediately: true }))
++      return { fiber, shellID: ID.make(yield* Deferred.await(started)) }
++    })
++  // The timeout starts only after the command spawns, so keep advancing the test clock until the call returns.
++  const settleAdvancing = <A, E>(fiber: Fiber.Fiber<A, E>, step: Parameters<typeof TestClock.adjust>[0]) =>
++    Fiber.join(fiber).pipe(
++      Effect.raceFirst(
++        Effect.forever(Effect.promise(() => Bun.sleep(20)).pipe(Effect.andThen(TestClock.adjust(step)))),
++      ),
++    )
++
++  // SOLUCODE: a direct foreground command is now stopped at its timeout instead of moving to the background. A timeout
++  // of zero still means the default, so the call ends after 120 seconds instead of waiting for the command.
+   it.effect("treats a foreground timeout of zero as the default timeout", () =>
+     withTempDir((tmp) => {
+       reset()
+       return withSession(tmp.path, (registry) =>
+         Effect.gen(function* () {
+-          const running = yield* executeTool(
++          const running = yield* startForeground(
+             registry,
+-            call({ command: progressOverflowCommand(0, "release"), timeout: 0 }, "call-zero-timeout"),
+-          ).pipe(Effect.forkScoped({ startImmediately: true }))
+-          // The wait starts only after the command spawns, so keep advancing the clock until the call returns.
+-          const result = yield* Fiber.join(running).pipe(
+-            Effect.raceFirst(
+-              Effect.forever(Effect.promise(() => Bun.sleep(20)).pipe(Effect.andThen(TestClock.adjust("2 minutes")))),
+-            ),
++            { command: progressOverflowCommand(0, "release"), timeout: 0 },
++            "call-zero-timeout",
+           )
+-          expect(result.content?.[0]).toMatchObject({
+-            type: "text",
+-            text: expect.stringContaining("did not finish within its timeout of 120 seconds"),
++          const result = yield* settleAdvancing(running.fiber, "2 minutes")
++          expect(result.content?.at(-1)).toEqual({ type: "text", text: stoppedNotice(120) })
 +          const shell = yield* Shell.Service
-+          expect((yield* shell.get(id)).status).toBe("running")
-+          yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
-+          expect(yield* shell.wait(id)).toMatchObject({ status: "exited", exit: 0 })
++          expect((yield* shell.get(running.shellID)).status).toBe("timeout")
 +        }),
 +      )
 +    }),
 +  )
 +
++  // SOLUCODE: a model asked for 5 minutes on a recursive search of a whole drive, and the user saw nothing for minutes.
++  // The command is now stopped at the cap.
++  it.effect("caps a longer foreground timeout at 120 seconds", () =>
++    withTempDir((tmp) => {
++      reset()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const running = yield* startForeground(
++            registry,
++            { command: progressOverflowCommand(0, "release"), timeout: 300_000 },
++            "call-capped-timeout",
++          )
++          const result = yield* settleAdvancing(running.fiber, "10 seconds")
++          expect(result.content?.at(-1)).toEqual({ type: "text", text: stoppedNotice(120) })
++          const shell = yield* Shell.Service
++          expect((yield* shell.get(running.shellID)).status).toBe("timeout")
++        }),
++      )
++    }),
++  )
++
++  // SOLUCODE: a model spent 12 of 16 minutes on commands that walked whole drives. Each one moved to the background at
++  // its timeout and kept running while the model started the next. Now the command is stopped, and the model gets
++  // what it printed until then.
++  it.effect("stops a direct foreground command at its timeout and returns what it printed until then", () =>
++    withTempDir((tmp) => {
++      reset()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const shell = yield* Shell.Service
++          const jobs = yield* Job.Service
++          const running = yield* startForeground(
++            registry,
++            { command: startingCommand, timeout: 30_000 },
++            "call-stopped-at-timeout",
++          )
++          // Its first output arrives in real time, before the test clock reaches the timeout.
++          while ((yield* shell.output(running.shellID, { cursor: Number.MAX_SAFE_INTEGER })).size === 0)
++            yield* Effect.promise(() => Bun.sleep(10))
++          // The call keeps a job while it waits, so the user can still stop it or move it to the background.
++          expect((yield* jobs.get(running.shellID))?.status).toBe("running")
++          const result = yield* settleAdvancing(running.fiber, "10 seconds")
++          expect(result.status).toBe("completed")
++          expect(result.content).toEqual([
++            { type: "text", text: "server starting" },
++            { type: "text", text: stoppedNotice(30) },
++          ])
++          expect(result.metadata).toMatchObject({ status: "completed", timeout: true, truncated: false })
++          expect(result.metadata).not.toHaveProperty("shellID")
++          expect(result.output).toMatchObject({ output: "server starting" })
++          expect(result.output).not.toHaveProperty("shellID")
++          expect((yield* shell.get(running.shellID)).status).toBe("timeout")
++          // The job settles with the same text, and nothing is left in the background.
++          expect(yield* jobs.get(running.shellID)).toMatchObject({
++            status: "completed",
++            output: `server starting\n\n${stoppedNotice(30)}`,
+           })
+-          const id = ID.make(String(result.metadata?.shellID))
++          expect(yield* jobs.runningBackground).toEqual([])
++        }),
++      )
++    }),
++  )
++
++  // SOLUCODE: only a foreground command is stopped. One run with background: true keeps running past the time that
++  // stops a foreground command beside it, until its own timeout.
++  it.effect("does not stop a command run with background: true at the foreground timeout", () =>
++    withTempDir((tmp) => {
++      reset()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
+           const shell = yield* Shell.Service
++          const background = yield* executeTool(
++            registry,
++            call({ command: idleCommand, timeout: 3_600_000, background: true }, "call-background-kept"),
++          )
++          const backgroundID = ID.make(String(background.metadata?.shellID))
++          const foreground = yield* startForeground(registry, { command: idleCommand }, "call-foreground-stopped")
++          const result = yield* settleAdvancing(foreground.fiber, "10 seconds")
++          expect(result.content?.at(-1)).toEqual({ type: "text", text: stoppedNotice(120) })
++          expect((yield* shell.get(foreground.shellID)).status).toBe("timeout")
++          expect((yield* shell.get(backgroundID)).status).toBe("running")
++          // Its own timeout still stops it.
++          yield* TestClock.adjust("1 hour")
++          expect((yield* shell.wait(backgroundID)).status).toBe("timeout")
++        }),
++      )
++    }),
++  )
++
++  // SOLUCODE: Code Mode keeps OpenCode's behavior. The timeout that stops a direct call moves a Code Mode command to the
++  // background.
++  it.live("still moves a Code Mode command to the background at the timeout that stops a direct one", () =>
++    withTempDir((tmp) => {
++      reset()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const shell = yield* Shell.Service
++          const direct = yield* executeTool(registry, call({ command: idleCommand, timeout: 50 }, "call-direct-stopped"))
++          expect(direct.status).toBe("completed")
++          expect(direct.content?.at(-1)).toEqual({ type: "text", text: stoppedNotice(0.05) })
++          yield* registry.transform((editor) =>
++            editor.update("shell", (tool) => {
++              tool.options = { ...tool.options, codemode: true }
++            }),
++          )
++          const result = yield* executeTool(registry, {
++            sessionID,
++            ...toolIdentity,
++            call: {
++              type: "tool-call",
++              id: "call-code-mode-backgrounded",
++              name: "execute",
++              input: { code: `return await tools.shell(${JSON.stringify({ command: idleCommand, timeout: 50 })})` },
++            },
++          })
++          expect(result.status).toBe("completed")
++          const running = JSON.parse(result.output.output)
++          const id = ID.make(running.shellID)
++          expect(running).toMatchObject({
++            output: expect.stringContaining(
++              "did not finish within its timeout of 0.05 seconds and was moved to the background",
++            ),
++            exitCode: null,
++          })
+           expect((yield* shell.get(id)).status).toBe("running")
+-          yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
+-          expect(yield* shell.wait(id)).toMatchObject({ status: "exited", exit: 0 })
++          yield* shell.remove(id)
+         }),
+       )
+     }),
+   )
+ 
+-  it.live("still cancels a timeout-promoted shell through its existing job handle", () =>
 +  // SOLUCODE: the cap is for what the model asks in the foreground. A background command keeps its own timeout.
 +  it.live("caps only the foreground timeout the model asks for", () =>
 +    withTempDir((tmp) => {
@@ -187,6 +498,53 @@ index ac6e806..3461d8b 100644
 +    }),
 +  )
 +
-   it.live("still cancels a timeout-promoted shell through its existing job handle", () =>
++  // SOLUCODE: in Code Mode, where a foreground timeout still moves the command to the background.
++  codeModeIt.live("still cancels a timeout-promoted shell through its existing job handle", () =>
+     withTempDir((tmp) => {
+       reset()
+       return withSession(tmp.path, (registry) =>
+@@ -2588,11 +2766,18 @@ describe("ShellTool stopped", () => {
+           }),
+       )
+ 
++  // SOLUCODE: a direct foreground command keeps its deadline now (see below). A Code Mode one still does not, so this
++  // runs there. Called at the top level, the shell runs as a Code Mode call.
+   fakeDaemonIt.live("records which call waits on a daemon command, and keeps no timeout for a restart", () =>
+     withTempDir((tmp) => {
+       reset()
+       return withSession(tmp.path, (registry) =>
+         Effect.gen(function* () {
++          yield* registry.transform((editor) =>
++            editor.update("shell", (tool) => {
++              tool.options = { ...tool.options, codemode: true }
++            }),
++          )
+           const { shellID } = yield* stopCall(registry, idleCommand, "call-recorded", "interrupt", false)
+           const request = fake?.requests.find((item) => item.op === "create_pipe")
+           expect(request?.metadata).toMatchObject({
+@@ -2606,6 +2791,25 @@ describe("ShellTool stopped", () => {
+     }),
+   )
+ 
++  // SOLUCODE: a direct foreground command is stopped at its timeout, so its deadline is kept: after a restart the next
++  // server still stops it then.
++  fakeDaemonIt.live("keeps a direct foreground command's deadline for a restart", () =>
++    withTempDir((tmp) => {
++      reset()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const { shellID } = yield* stopCall(registry, idleCommand, "call-deadline", "interrupt", false)
++          const request = fake?.requests.find((item) => item.op === "create_pipe")
++          expect(request?.metadata).toMatchObject({
++            id: shellID,
++            toolCall: { sessionID, callID: "call-deadline" },
++            timeoutDeadline: expect.any(Number),
++          })
++        }),
++      )
++    }),
++  )
++
+   it.live("lets an execute.after hook replace a stopped call's failure", () =>
      withTempDir((tmp) => {
        reset()
