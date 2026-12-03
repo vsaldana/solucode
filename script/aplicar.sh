@@ -66,5 +66,5 @@ git apply "$raiz/parches/consejos.patch"
 echo "consejos del panel lateral aplicados con parches/consejos.patch"
 git apply --check "$raiz/parches/busquedas.patch"
 git apply "$raiz/parches/busquedas.patch"
-echo "búsquedas acotadas y tope de 60 segundos aplicados con parches/busquedas.patch"
+echo "búsquedas acotadas y tope de 120 segundos aplicados con parches/busquedas.patch"
 git --no-pager diff --stat
