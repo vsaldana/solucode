@@ -14,6 +14,8 @@ Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y la
 - si la carpeta de trabajo es la carpeta personal, un aviso sobre el cuadro de escritura pide cambiarse a la carpeta del proyecto.
 - al abrirse, bajo el logo, saluda con el primer nombre de la persona y una frase de la hora o del calendario de Chile que arma el router.
 - se usa solo desde la terminal: la versión web de OpenCode no está disponible.
+- pregunta antes de editar y de correr comandos, y `/yolo` acepta todo en una sesión (ver «Permisos»).
+- carga `AGENTS.md`, `CLAUDE.md` y las skills del repo, pero no su configuración (ver «Instrucciones y skills del repo»).
 
 ## Solo la terminal
 
@@ -38,6 +40,34 @@ de su vigencia. Va en una cabecera y no en el prompt, para no romper la caché d
 en 2 segundos, la consulta sigue sin marca. Las sugerencias ahora mandan también el `User-Agent` de SOLUCODE.
 
 La interfaz de la `.10` (el tema `solucode` y la pantalla de inicio nueva) salió en la `.11`: se ve como la `.9`.
+
+## Permisos
+
+Lo pidió Víctor el 02-12-2026. Desde la versión que traiga `parches/permisos-y-skills.patch`:
+
+- Pregunta antes de editar, correr un comando, abrir una URL (`webfetch`) o usar una herramienta MCP. Leer, buscar,
+  cargar una skill y lanzar un subagente no preguntan. `git status`, `git diff` y `git log` tampoco. Leer un `.env` sí.
+- Los subagentes siguen las mismas reglas. `explore` ya no corre comandos sin preguntar.
+- **Allow always** guarda la regla para ese proyecto, como en OpenCode.
+- `/yolo` acepta todo en la sesión abierta y sus subagentes, y lo apaga si se repite. En el inicio vale para la sesión que
+  se cree ahí. No se guarda: una sesión nueva, o abrir otra vez la terminal, vuelve a preguntar. Encendido, el cuadro de
+  escritura muestra **YOLO**.
+- La opción "Permissions" salió de `/settings` y `session.permissions: autoaccept` de `cli.json` ya no cuenta.
+- `solucode run` no tiene a quién preguntar: rechaza lo que pediría permiso, salvo con `--auto`.
+
+Las reglas base están en `packages/schema/src/agent.ts`. Quien escriba `permissions` en su
+`~/.config/opencode/opencode.jsonc` puede cambiarlas en su equipo: la configuración protegida no las fija.
+
+## Instrucciones y skills del repo
+
+El instalador deja `OPENCODE_DISABLE_PROJECT_CONFIG=1` para que el `opencode.json` de un repo no sume modelos. En OpenCode
+eso apaga también el `AGENTS.md` y las skills del repo. SOLUCODE sí los carga con la variable en 1:
+
+- `AGENTS.md` y, donde no hay, `CLAUDE.md`.
+- `skills/` dentro de `.claude`, `.agents` y `.opencode`. Una skill trae nombre, descripción y texto, sin modelos.
+
+Del repo no entra nada más: ni `opencode.json`, ni agentes, comandos, plugins, servidores MCP o permisos. Se probó el
+02-12-2026 contra un router falso, con un repo que sumaba un modelo, un agente y `permissions: allow`.
 
 ## Aviso de carpeta personal
 
@@ -115,6 +145,7 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - Aplica `parches/actualizacion-obligatoria.patch`, que hace obligatoria la actualización aprobada por el router.
 - Finalmente aplica `parches/saludo.patch`, con el saludo de la pantalla de inicio.
 - Aplica `parches/solo-terminal.patch`, que cierra la versión web y suma la marca del router.
+- Aplica `parches/permisos-y-skills.patch`, con los permisos que preguntan, `/yolo` y las skills del repo.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
