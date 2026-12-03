@@ -1,0 +1,685 @@
+diff --git a/packages/tui/src/routes/session/activity-preview.tsx b/packages/tui/src/routes/session/activity-preview.tsx
+index cd8a530..2c9e142 100644
+--- a/packages/tui/src/routes/session/activity-preview.tsx
++++ b/packages/tui/src/routes/session/activity-preview.tsx
+@@ -8,6 +8,9 @@ import { collapseToolOutput } from "../../util/collapse-tool-output"
+ import { use } from "./render-context"
+ 
+ const mutations = new Set(["edit", "write", "patch"])
++// SOLUCODE: los argumentos de leer o buscar son una ruta o un patrón. Mostrarlos mientras llegan solo agrega dos
++// líneas que se van al empezar la herramienta, y mueven el texto.
++const quiet = new Set(["read", "glob", "grep", "list", "skill"])
+ 
+ export function hasReportedChanges(part: SessionMessageAssistantTool) {
+   if (part.state.status === "streaming") return false
+@@ -21,7 +24,7 @@ export function hasReportedChanges(part: SessionMessageAssistantTool) {
+ export function toolPreview(part: SessionMessageAssistantTool, draftOnly = false) {
+   const name = canonicalToolName(part.name)
+   if (part.state.status === "streaming")
+-    return part.state.input
++    return part.state.input && !quiet.has(name)
+       ? { title: "Argumentos parciales · sin ejecutar", text: part.state.input, tail: true }
+       : undefined
+   const metadata = toolDisplayMetadata(part.state)
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index d9d1cc4..18b0eb6 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -86,6 +86,7 @@ import { deduplicateVisibleImages } from "../../prompt/attachment"
+ import { useEpilogue } from "../../context/epilogue"
+ import { normalizePath } from "../../util/path"
+ import { PermissionPrompt } from "./permission"
++import { createReadingFloor } from "./reading-floor"
+ import { FormPrompt } from "./form"
+ import { DialogExportOptions } from "../../ui/dialog-export-options"
+ import { DialogExportResult } from "../../ui/dialog-export-result"
+@@ -306,12 +307,42 @@ export function Session(props: {
+   const sessionTabs = useSessionTabs()
+   const [awayFromBottom, setAwayFromBottom] = createSignal(false)
+   const [latestHovered, setLatestHovered] = createSignal(false)
++  // SOLUCODE: lo que se lee no baja mientras el agente trabaja (reading-floor.ts).
++  const busy = createMemo(() => data.session.status(route.sessionID) === "running")
++  const readingFloor = createReadingFloor({
++    busy,
++    following: () => !!scroll && !scroll.isDestroyed && !isAwayFromBottom(),
++  })
++  createEffect(
++    on(busy, (running) => {
++      if (running) afterLayout(readingFloor.started)
++    }),
++  )
++  // Lo que cambia el ancho o la forma del texto lo reordena entero: el piso ya no sirve.
++  createEffect(
++    on(
++      () => [contentWidth(), thinkingMode(), markdownMode(), diffWrapMode(), groupExploration(), verbosity()] as const,
++      () => readingFloor.release(),
++      { defer: true },
++    ),
++  )
++  // Solo cuando la persona abre o cierra el composer: un permiso también lo oculta y no debe soltar el pie.
++  createEffect(
++    on(
++      () => composer.open,
++      () => readingFloor.releaseFooter(),
++      { defer: true },
++    ),
++  )
+   let ensureAllRowsPending: (() => void)[] | undefined
+   createEffect(() => {
+     if (!awayFromBottom()) setLatestHovered(false)
+   })
+ 
++  // SOLUCODE: un salto que espera el reordenamiento se cancela si la persona navega antes.
++  let alignRetry = 0
+   const clearMessageNavigation = () => {
++    alignRetry++
+     ensureAllRowsPending?.splice(0)
+     prependHistory.cancel()
+     firstJump()?.()
+@@ -326,6 +357,7 @@ export function Session(props: {
+       (_, previous) => {
+         if (!previous) return
+         clearMessageNavigation()
++        readingFloor.release()
+         if (scroll && !scroll.isDestroyed) updateAwayFromBottom()
+       },
+     ),
+@@ -438,6 +470,21 @@ export function Session(props: {
+   )
+   const visibleEnd = createMemo(() => Math.max(hidden(), Math.min(visibleRowsEnd() ?? rows.length, rows.length)))
+   const visibleRows = createMemo(() => rows.slice(hidden(), visibleEnd()))
++  // SOLUCODE: con el piso puesto, las filas de arriba quedan montadas, y al deshacer mensajes el piso se suelta para
++  // no dejar en blanco lo que se fue.
++  createEffect(
++    on(readingFloor.holding, (holding) => {
++      if (holding) setHiddenRows((current) => current ?? hidden())
++    }),
++  )
++  createEffect(
++    on(
++      () => [session()?.revert?.messageID, messages().length] as const,
++      ([revert, count], previous) => {
++        if (previous && (revert !== previous[0] || count < previous[1])) readingFloor.release()
++      },
++    ),
++  )
+   const prependHistory = createHistoryPrepend({
+     sessionID: () => route.sessionID,
+     more: (id) => data.session.message.more(id),
+@@ -532,7 +579,21 @@ export function Session(props: {
+   }
+   function updateAwayFromBottom() {
+     const preserveWindow = revealingOlderRows || revealingNewerRows || !!ensureAllRowsPending || !!firstJump()
+-    if (isAwayFromBottom()) setHiddenRows((current) => current ?? hidden())
++    if (isAwayFromBottom()) {
++      // SOLUCODE: al navegar o montar otra parte de la historia, el piso dejaría en blanco lo que se monte o se mida.
++      // Subir con la rueda no lo suelta: el piso deja de subir y queda igual.
++      if (
++        revealingOlderRows ||
++        revealingNewerRows ||
++        ensureAllRowsPending ||
++        navigationMessage() ||
++        navigationSlack() ||
++        firstJump() ||
++        visibleEnd() < rows.length
++      )
++        readingFloor.releaseTranscript()
++      setHiddenRows((current) => current ?? hidden())
++    }
+     if (awayTimer) clearTimeout(awayTimer)
+     awayTimer = setTimeout(() => {
+       awayTimer = undefined
+@@ -540,7 +601,8 @@ export function Session(props: {
+       const away = preserveWindow || isAwayFromBottom()
+       setAwayFromBottom(away)
+       if (!away) {
+-        if (!renderer.getSelection()) setHiddenRows(undefined)
++        // SOLUCODE: con el piso puesto, una fila que se desmonta arriba subiría el texto.
++        if (!renderer.getSelection() && !readingFloor.holding()) setHiddenRows(undefined)
+         scroll.stickyScroll = true
+       }
+       saveScrollAnchor()
+@@ -847,7 +909,16 @@ export function Session(props: {
+         footerHints={[{ title: "steer", label: "enter", group: "primary" }]}
+       />
+     ))
+-  const alignMessage = (messageID: string, top: number) => {
++  const alignMessage = (messageID: string, top: number, measured = false) => {
++    // SOLUCODE: el espacio para subir el mensaje se mide sin el blanco del piso. Se reintenta una sola vez.
++    if (!measured && readingFloor.holding()) {
++      readingFloor.releaseTranscript()
++      const retry = ++alignRetry
++      afterLayout(() => {
++        if (retry === alignRetry) alignMessage(messageID, top, true)
++      })
++      return
++    }
+     scroll.stickyScroll = false
+     setNavigationMessage(messageID)
+     updateAwayFromBottom()
+@@ -900,6 +971,7 @@ export function Session(props: {
+ 
+   function toBottom() {
+     clearMessageNavigation()
++    readingFloor.release()
+     ensureAllRowsPending = undefined
+     if (awayTimer) clearTimeout(awayTimer)
+     awayTimer = undefined
+@@ -1488,6 +1560,7 @@ export function Session(props: {
+         anchors,
+         groupExpanded,
+         setGroupExpanded: (id, expanded, anchor) => {
++          readingFloor.releaseTranscript()
+           // A group that ends the transcript would open off screen while the reader follows the bottom.
+           const last = rows.findLast((row) => row.type !== "assistant-footer" && row.type !== "turn-usage")
+           const ending = last?.type === "group" && groupID(last, 0) === id
+@@ -1534,6 +1607,8 @@ export function Session(props: {
+                 ref={(r) => {
+                   scroll = r
+                   props.scrollRef?.(r)
++                  readingFloor.attach(r)
++                  r.content.onSizeChange = () => readingFloor.transcriptResized()
+                   scroll.verticalScrollBar.on("change", updateAwayFromBottom)
+                 }}
+                 viewportOptions={{
+@@ -1599,70 +1674,78 @@ export function Session(props: {
+                 </box>
+               </Show>
+             </box>
+-            <box flexShrink={0}>
+-              <Show when={!composer.open && !disabled() && queuedPrompts().length > 0}>
+-                <QueuedPromptDock prompts={queuedPrompts()} onOpen={openQueuedPrompts} />
+-              </Show>
+-              <Slot path="session.composer.top" input={{ sessionID: route.sessionID }} />
+-              <Composer
+-                sessionID={route.sessionID}
+-                open={composerVisible()}
+-                defaultTab={composer.tab ?? (session()?.parentID ? "subagents" : undefined)}
+-                onClose={() => {
+-                  const parent = session()?.parentID
+-                  if (parent) {
+-                    navigate({ type: "session", sessionID: parent })
+-                    return
+-                  }
+-                  setComposer("open", false)
++            <box flexShrink={0} minHeight={readingFloor.footer()} justifyContent="flex-end">
++              <box
++                flexShrink={0}
++                onSizeChange={function (this: BoxRenderable) {
++                  readingFloor.footerResized(this.height)
+                 }}
+-                terminals={props.terminals}
+-                visibleTerminalID={props.visibleTerminalID}
+-              />
+-              <Switch>
+-                <Match when={composerVisible()}>{null}</Match>
+-                <Match when={promptedPermissions().length > 0}>
+-                  <Show when={promptedPermissions()[0]?.id} keyed>
+-                    {(_) => {
+-                      const request = promptedPermissions()[0]
+-                      return request ? (
+-                        <PermissionPrompt request={request} directory={session()?.location.directory} />
+-                      ) : null
+-                    }}
+-                  </Show>
+-                </Match>
+-                <Match when={forms().length > 0}>
+-                  <Show when={forms()[0]?.id} keyed>
+-                    {(_) => {
+-                      const form = forms()[0]
+-                      return form ? <FormPrompt form={form} /> : null
+-                    }}
+-                  </Show>
+-                </Match>
+-                <Match when={session() && currentLocation.error?.location.directory === session()!.location.directory}>
+-                  <SessionLocationMissing
+-                    directory={session()!.location.directory}
+-                    projectID={session()!.projectID}
+-                    sessionID={route.sessionID}
+-                  />
+-                </Match>
+-                <Match when={!disabled()}>
+-                  <Prompt
+-                    visible={true}
+-                    ref={bind}
+-                    muted={props.promptMuted}
+-                    onSubmit={() => {
+-                      if (config.session?.submit_scroll !== "keep") toBottom()
+-                    }}
+-                    onEmptySubmit={async () => {
+-                      const next = queuedPrompts()[0]
+-                      if (!next) return false
+-                      return mutatePending("steer", next.id)
+-                    }}
+-                    sessionID={route.sessionID}
+-                  />
+-                </Match>
+-              </Switch>
++              >
++                <Show when={!composer.open && !disabled() && queuedPrompts().length > 0}>
++                  <QueuedPromptDock prompts={queuedPrompts()} onOpen={openQueuedPrompts} />
++                </Show>
++                <Slot path="session.composer.top" input={{ sessionID: route.sessionID }} />
++                <Composer
++                  sessionID={route.sessionID}
++                  open={composerVisible()}
++                  defaultTab={composer.tab ?? (session()?.parentID ? "subagents" : undefined)}
++                  onClose={() => {
++                    const parent = session()?.parentID
++                    if (parent) {
++                      navigate({ type: "session", sessionID: parent })
++                      return
++                    }
++                    setComposer("open", false)
++                  }}
++                  terminals={props.terminals}
++                  visibleTerminalID={props.visibleTerminalID}
++                />
++                <Switch>
++                  <Match when={composerVisible()}>{null}</Match>
++                  <Match when={promptedPermissions().length > 0}>
++                    <Show when={promptedPermissions()[0]?.id} keyed>
++                      {(_) => {
++                        const request = promptedPermissions()[0]
++                        return request ? (
++                          <PermissionPrompt request={request} directory={session()?.location.directory} />
++                        ) : null
++                      }}
++                    </Show>
++                  </Match>
++                  <Match when={forms().length > 0}>
++                    <Show when={forms()[0]?.id} keyed>
++                      {(_) => {
++                        const form = forms()[0]
++                        return form ? <FormPrompt form={form} /> : null
++                      }}
++                    </Show>
++                  </Match>
++                  <Match when={session() && currentLocation.error?.location.directory === session()!.location.directory}>
++                    <SessionLocationMissing
++                      directory={session()!.location.directory}
++                      projectID={session()!.projectID}
++                      sessionID={route.sessionID}
++                    />
++                  </Match>
++                  <Match when={!disabled()}>
++                    <Prompt
++                      visible={true}
++                      ref={bind}
++                      muted={props.promptMuted}
++                      onSubmit={() => {
++                        readingFloor.release()
++                        if (config.session?.submit_scroll !== "keep") toBottom()
++                      }}
++                      onEmptySubmit={async () => {
++                        const next = queuedPrompts()[0]
++                        if (!next) return false
++                        return mutatePending("steer", next.id)
++                      }}
++                      sessionID={route.sessionID}
++                    />
++                  </Match>
++                </Switch>
++              </box>
+             </box>
+           </Show>
+         </box>
+diff --git a/packages/tui/src/routes/session/reading-floor.ts b/packages/tui/src/routes/session/reading-floor.ts
+new file mode 100644
+index 0000000..dc92bbf
+--- /dev/null
++++ b/packages/tui/src/routes/session/reading-floor.ts
+@@ -0,0 +1,78 @@
++import { createSignal } from "solid-js"
++import type { ScrollBoxRenderable } from "@opentui/core"
++
++/**
++ * SOLUCODE: mientras el agente trabaja, lo que la persona lee no baja.
++ *
++ * Con la conversación pegada al fondo, todo lo que se achica debajo del texto lo tira hacia abajo, y lo siguiente que
++ * crece lo vuelve a subir: una vista de actividad que termina, un permiso respondido. El piso no deja que la
++ * conversación ni el pie se achiquen. Lo que se va queda como espacio en blanco, y lo siguiente que llega lo llena
++ * antes de mover algo. El texto sigue subiendo cuando lo nuevo necesita más espacio.
++ *
++ * Los dos pisos suben solo mientras la sesión corre, y el de la conversación solo mientras la persona sigue el final.
++ * La vista los suelta cuando la persona envía, vuelve al final, navega entre mensajes, cambia el tamaño o el ancho del
++ * texto, cambia cómo se muestra la conversación, abre o cierra un grupo o deshace mensajes. El del pie se suelta
++ * también cuando la persona abre o cierra el composer.
++ */
++export function createReadingFloor(input: { busy: () => boolean; following: () => boolean }) {
++  const [footer, setFooter] = createSignal(0)
++  const [holding, setHolding] = createSignal(false)
++  let transcript = 0
++  let natural = 0
++  // Tras soltar el piso, el aviso de tamaño que llega antes del reordenamiento trae el alto viejo.
++  let settling = false
++  let scroll: ScrollBoxRenderable | undefined
++
++  const transcriptResized = () => {
++    if (!scroll || scroll.isDestroyed || settling || !input.busy() || !input.following()) return
++    const height = scroll.content.height
++    // Una conversación más corta que la pantalla queda arriba y no se mueve. Ahí el contenido mide el alto visible, y
++    // ese piso subiría el texto cuando el pie crece.
++    if (height <= transcript || height <= scroll.viewport.height) return
++    transcript = height
++    setHolding(true)
++    scroll.content.minHeight = height
++  }
++  const releaseTranscript = () => {
++    if (transcript === 0) return
++    transcript = 0
++    setHolding(false)
++    if (!scroll || scroll.isDestroyed) return
++    // El mínimo que opentui le da al contenido es el alto visible.
++    scroll.content.minHeight = "100%"
++    settling = true
++    scroll.afterLayout(() => {
++      settling = false
++      transcriptResized()
++    })
++  }
++
++  return {
++    attach(box: ScrollBoxRenderable) {
++      scroll = box
++    },
++    /** La conversación se volvió a ordenar: si corre y la persona sigue el final, el piso sube a su alto. */
++    transcriptResized,
++    /** Si el piso de la conversación está puesto: las filas de arriba no se desmontan, porque subirían el texto. */
++    holding,
++    footer,
++    /** El alto natural del pie. */
++    footerResized(height: number) {
++      natural = height
++      if (input.busy() && height > footer()) setFooter(height)
++    },
++    /** Al empezar a correr, los pisos parten del alto que hay. */
++    started() {
++      if (natural > footer()) setFooter(natural)
++      transcriptResized()
++    },
++    releaseFooter() {
++      setFooter(0)
++    },
++    releaseTranscript,
++    release() {
++      releaseTranscript()
++      setFooter(0)
++    },
++  }
++}
+diff --git a/packages/tui/test/solucode-texto-fijo.test.tsx b/packages/tui/test/solucode-texto-fijo.test.tsx
+new file mode 100644
+index 0000000..8c0943f
+--- /dev/null
++++ b/packages/tui/test/solucode-texto-fijo.test.tsx
+@@ -0,0 +1,256 @@
++import { expect, test } from "bun:test"
++import type { OpenCodeEvent } from "@opencode/client"
++import { createAppFixture } from "./fixture/app"
++import { directory, json } from "./fixture/tui-client"
++
++// SOLUCODE: mientras el agente trabaja, lo que se lee no baja (reading-floor.ts). Un permiso que se responde o una
++// vista de actividad que se va dejan espacio en blanco, y el texto queda donde estaba. Lo que cambia el ancho, navega
++// o abre el composer suelta el piso: la conversación nunca queda en blanco.
++
++type EventInput = {
++  [T in OpenCodeEvent["type"]]: Pick<Extract<OpenCodeEvent, { type: T }>, "type" | "data">
++}[OpenCodeEvent["type"]]
++
++const PAGE_DOWN = String.fromCharCode(27) + "[6~"
++
++function answer(started: number, id: string, lines: string[]) {
++  return {
++    id,
++    type: "assistant",
++    agent: "build",
++    model: { providerID: "router", id: "normal" },
++    time: { created: started },
++    content: [{ type: "text", text: lines.join("\n\n") }],
++  }
++}
++
++const numbered = (count: number, text: (index: number) => string) =>
++  Array.from({ length: count }, (_, index) => text(index + 1))
++
++/** Abre una sesión que está corriendo, con `messages` ya en la conversación. */
++async function running(input: { tag: string; width?: number; messages: (started: number) => unknown[] }) {
++  const started = Date.now()
++  const session = {
++    id: `ses_texto_fijo_${input.tag}`,
++    title: "Texto fijo",
++    projectID: "proj_test",
++    location: { directory },
++    cost: 0,
++    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
++    time: { created: 1, updated: started, busy: started, idle: started - 1 },
++  }
++  const messages = input.messages(started)
++  const setup = await createAppFixture({
++    width: input.width ?? 80,
++    height: 30,
++    args: { sessionID: session.id },
++    config: {
++      animations: false,
++      tabs: { enabled: false },
++      session: { verbosity: "low", sidebar: "hide" },
++      experimental: { "solucode-suggestions": false },
++    },
++    fetch: (url) => {
++      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
++      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
++      if (url.pathname === `/api/session/${session.id}/message`)
++        return json({ data: messages.toReversed(), cursor: {} })
++      if (url.pathname === `/api/session/${session.id}/view`) return new Response(null, { status: 204 })
++      if (url.pathname === "/api/session/active") return json({ data: { [session.id]: {} } })
++      if (
++        url.pathname === `/api/session/${session.id}/inbox` ||
++        url.pathname === `/api/session/${session.id}/permission`
++      )
++        return json({ data: [] })
++    },
++  })
++  let seq = 10
++  const emit = (event: EventInput) =>
++    setup.events.emit({
++      ...event,
++      id: `evt_${++seq}`,
++      created: started + seq,
++      ...(event.type === "session.tool.input.delta" || event.type.startsWith("permission.")
++        ? {}
++        : { durable: { aggregateID: session.id, seq, version: event.type === "session.tool.success" ? 2 : 1 } }),
++    } as OpenCodeEvent)
++  await setup.ready
++  return Object.assign(setup, { session, emit })
++}
++
++// La fila de pantalla donde se ve un texto, o -1.
++const row = (frame: string, text: string) => frame.split("\n").findIndex((line) => line.includes(text))
++
++test("la conversación no baja al responder un permiso ni cuando se va una vista de actividad", async () => {
++  await using setup = await running({
++    tag: "permiso",
++    messages: (started) => [
++      { id: "msg_user", type: "user", text: "Revisa el archivo", time: { created: started } },
++      answer(started, "msg_answer", numbered(40, (n) => `Linea ${String(n).padStart(2, "0")} de la respuesta`)),
++    ],
++  })
++  await setup.waitForFrame((frame) => frame.includes("Linea 40") && frame.includes("[⋯]"))
++  const seen = () => {
++    const frame = setup.captureCharFrame()
++    const marker = ["Linea 36", "Linea 35", "Linea 34", "Linea 33", "Linea 32"].find((text) => row(frame, text) >= 0)
++    if (!marker) throw new Error(`No se ve ninguna línea de referencia:\n${frame}`)
++    return { marker, row: row(frame, marker), frame }
++  }
++
++  const before = seen()
++  const permission = {
++    id: "per_texto_fijo",
++    sessionID: setup.session.id,
++    action: "shell",
++    resources: ["echo uno", "echo dos", "echo tres"],
++  }
++  setup.emit({ type: "permission.asked", data: permission })
++  await setup.waitForFrame((frame) => frame.includes("echo tres"))
++  const asked = seen()
++  // El permiso es más alto que el cuadro de escritura: el texto puede subir, nunca bajar.
++  expect(row(asked.frame, before.marker) <= before.row || row(asked.frame, before.marker) === -1).toBe(true)
++
++  setup.emit({
++    type: "permission.replied",
++    data: { sessionID: setup.session.id, requestID: permission.id, reply: "once" },
++  } as EventInput)
++  await setup.waitForFrame((frame) => !frame.includes("echo tres") && frame.includes("[⋯]"))
++  await setup.flush()
++  expect(row(seen().frame, asked.marker)).toBe(asked.row)
++
++  // Una edición en curso muestra sus argumentos, y al terminar la vista se va.
++  const tool = { sessionID: setup.session.id, assistantMessageID: "msg_answer", id: "edit" }
++  setup.emit({ type: "session.tool.input.started", data: { ...tool, name: "edit" } })
++  setup.emit({ type: "session.tool.input.delta", data: { ...tool, delta: '{"newString":"PARCIAL' } })
++  await setup.waitForFrame((frame) => frame.includes("PARCIAL"))
++  const preview = seen()
++  setup.emit({
++    type: "session.tool.called",
++    data: { ...tool, executed: true, input: { path: "a.ts", oldString: "antes", newString: "despues" } },
++  })
++  setup.emit({
++    type: "session.tool.success",
++    data: { ...tool, executed: true, content: [{ type: "text", text: "Edited a.ts" }], metadata: {} },
++  })
++  await setup.waitForFrame((frame) => !frame.includes("PARCIAL") && !frame.includes("+ despues"))
++  await setup.flush()
++  expect(row(seen().frame, preview.marker)).toBe(preview.row)
++}, 30000)
++
++test("abrir y cerrar el panel lateral no deja la conversación en blanco", async () => {
++  await using setup = await running({
++    tag: "panel",
++    width: 170,
++    messages: (started) => [
++      { id: "msg_user", type: "user", text: "Revisa", time: { created: started } },
++      answer(started, "msg_answer", numbered(30, (n) => `Linea ${String(n).padStart(2, "0")} ` + "palabra ".repeat(16))),
++    ],
++  })
++  await setup.waitForFrame((frame) => frame.includes("Linea 30") && frame.includes("[⋯]"))
++  for (const _ of [1, 2]) {
++    setup.mockInput.pressKey("x", { ctrl: true })
++    setup.mockInput.pressKey("b")
++    await setup.flush()
++  }
++  await setup.waitForFrame((frame) => frame.includes("Linea 30") && frame.includes("Linea 25"))
++}, 30000)
++
++test("navegar al último mensaje lo sube aunque la sesión corra, y volver no deja blanco", async () => {
++  await using setup = await running({
++    tag: "navegar",
++    messages: (started) => [
++      { id: "msg_user", type: "user", text: "Primera pregunta", time: { created: started } },
++      answer(started, "msg_answer", numbered(40, (n) => `Linea ${String(n).padStart(2, "0")} de la respuesta`)),
++      { id: "msg_user2", type: "user", text: "SEGUNDA PREGUNTA", time: { created: started + 1 } },
++      answer(started + 1, "msg_answer2", ["Respuesta corta FINAL"]),
++    ],
++  })
++  await setup.waitForFrame((frame) => frame.includes("Respuesta corta FINAL") && frame.includes("[⋯]"))
++  await setup.flush()
++  const start = row(setup.captureCharFrame(), "Respuesta corta FINAL")
++  setup.mockInput.pressKey("END", { meta: true })
++  // El salto ocurre aunque el piso esté puesto: la última pregunta sube al borde de arriba.
++  await setup.waitForFrame((frame) => {
++    const at = row(frame, "SEGUNDA PREGUNTA")
++    return at >= 0 && at <= 2
++  })
++  for (const _ of [1, 2, 3]) {
++    setup.mockInput.pressKey(PAGE_DOWN)
++    await setup.flush()
++  }
++  await setup.waitForFrame((frame) => row(frame, "Respuesta corta FINAL") === start)
++}, 30000)
++
++test("en una conversación corta, un permiso no mueve el texto", async () => {
++  await using setup = await running({
++    tag: "corta",
++    messages: (started) => [
++      { id: "msg_user", type: "user", text: "Hola corto", time: { created: started } },
++      answer(started, "msg_answer", ["Respuesta CORTA uno", "Respuesta CORTA dos"]),
++    ],
++  })
++  await setup.waitForFrame((frame) => frame.includes("Respuesta CORTA dos") && frame.includes("[⋯]"))
++  await setup.flush()
++  const start = row(setup.captureCharFrame(), "Hola corto")
++  const permission = {
++    id: "per_corta",
++    sessionID: setup.session.id,
++    action: "shell",
++    resources: ["echo uno", "echo dos", "echo tres", "echo cuatro", "echo cinco"],
++  }
++  setup.emit({ type: "permission.asked", data: permission })
++  await setup.waitForFrame((frame) => frame.includes("echo cinco"))
++  await setup.flush()
++  expect(row(setup.captureCharFrame(), "Hola corto")).toBe(start)
++  setup.emit({
++    type: "permission.replied",
++    data: { sessionID: setup.session.id, requestID: permission.id, reply: "once" },
++  } as EventInput)
++  await setup.waitForFrame((frame) => !frame.includes("echo cinco") && frame.includes("[⋯]"))
++  await setup.flush()
++  expect(row(setup.captureCharFrame(), "Hola corto")).toBe(start)
++}, 30000)
++
++test("cerrar el composer devuelve el pie a su alto", async () => {
++  await using setup = await running({
++    tag: "composer",
++    messages: (started) => [
++      { id: "msg_user", type: "user", text: "Revisa", time: { created: started } },
++      answer(started, "msg_answer", numbered(40, (n) => `Linea ${String(n).padStart(2, "0")} de la respuesta`)),
++    ],
++  })
++  await setup.waitForFrame((frame) => frame.includes("Linea 40") && frame.includes("[⋯]"))
++  await setup.flush()
++  const start = row(setup.captureCharFrame(), "Linea 40")
++  setup.mockInput.pressArrow("down")
++  await setup.flush()
++  setup.mockInput.pressKey("ESCAPE")
++  await setup.flush()
++  await setup.waitForFrame((frame) => row(frame, "Linea 40") === start)
++}, 30000)
++
++test("ir al primer mensaje y bajar página por página nunca muestra una página en blanco", async () => {
++  await using setup = await running({
++    tag: "inicio",
++    messages: (started) => [
++      ...Array.from({ length: 80 }, (_, i) => [
++        { id: `msg_u${String(i).padStart(3, "0")}`, type: "user", text: `Pregunta ${i}`, time: { created: started + i } },
++        answer(started + i, `msg_a${String(i).padStart(3, "0")}`, [`Respuesta ${i}`]),
++      ]).flat(),
++      { id: "msg_u999", type: "user", text: "Ultima", time: { created: started + 500 } },
++      answer(started + 500, "msg_a999", numbered(150, (n) => `Larga ${n - 1}`)),
++    ],
++  })
++  await setup.waitForFrame((frame) => frame.includes("Larga 149") && frame.includes("[⋯]"))
++  await setup.flush()
++  setup.mockInput.pressKey("HOME")
++  await setup.flush()
++  const blank: number[] = []
++  for (let page = 0; page < 40; page++) {
++    setup.mockInput.pressKey(PAGE_DOWN)
++    await setup.flush()
++    const lines = setup.captureCharFrame().split("\n").slice(0, 22)
++    if (lines.every((line) => line.trim() === "" || line.includes("Jump to latest"))) blank.push(page)
++  }
++  expect(blank).toEqual([])
++}, 60000)
+diff --git a/packages/tui/test/util/activity.test.ts b/packages/tui/test/util/activity.test.ts
+index 78f8774..ea01b6b 100644
+--- a/packages/tui/test/util/activity.test.ts
++++ b/packages/tui/test/util/activity.test.ts
+@@ -46,6 +46,8 @@ test("draft edits and partial arguments never claim to be applied", () => {
+     text: '{"newString":"partial',
+     tail: true,
+   })
++  // SOLUCODE: los argumentos de leer o buscar no se muestran mientras llegan.
++  expect(toolPreview({ ...tool("read"), state: { status: "streaming", input: '{"path":"a.ts"' } })).toBeUndefined()
+   expect(toolPreview(tool("write", { path: "a.ts", content: "first line" }))?.title).toContain("sin confirmar")
+   expect(toolPreview(tool("patch", { patchText: "*** Begin Patch\n+line" }))?.text).toContain("+line")
+   expect(

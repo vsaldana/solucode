@@ -16,6 +16,7 @@ Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y la
 - se usa solo desde la terminal: la versión web de OpenCode no está disponible.
 - pregunta antes de editar y de correr comandos, y `/yolo` acepta todo en una sesión (ver «Permisos»).
 - carga `AGENTS.md`, `CLAUDE.md` y las skills del repo, pero no su configuración (ver «Instrucciones y skills del repo»).
+- mientras el agente trabaja, lo que se está leyendo no baja (sección Lectura estable).
 
 ## Solo la terminal
 
@@ -83,6 +84,32 @@ cerrar SOLUCODE y abrirlo desde esa carpeta. Si la carpeta personal tiene `.git`
 respuesta se puede quedar esperando. Una subcarpeta de la carpeta personal no lleva aviso, porque la copia abarca
 solo la carpeta de trabajo. El aviso no cambia el funcionamiento ni la copia.
 
+## Lectura estable
+
+Lo pidió un desarrollador el 03-12-2026. Cuando SOLUCODE leía un archivo, pedía un permiso o mostraba un aviso, el
+texto se movía y perdía el punto donde iba leyendo. Con la conversación pegada al fondo, lo que se achica bajo el
+texto lo baja, y lo siguiente que crece lo vuelve a subir. Desde `.15`:
+
+- Mientras la sesión corre y la persona sigue el final, la conversación no se achica. Lo que se va, como la vista de
+  una edición que termina, queda como espacio en blanco al final, y lo siguiente que llega lo ocupa antes de mover
+  algo.
+- Mientras la sesión corre, el pie tampoco se achica: el cuadro de escritura, los permisos y las sugerencias. Un
+  permiso más alto que el cuadro de escritura sube el texto la primera vez. Al responderlo, el texto se queda donde
+  está y el espacio que sobra queda sobre el cuadro de escritura. El permiso siguiente lo ocupa sin mover nada.
+- El blanco que quedó al terminar sigue hasta el próximo envío. Soltarlo al terminar bajaría el texto justo cuando se
+  lee la respuesta final.
+- Todo vuelve a su tamaño al enviar un mensaje o volver al final. Lo mismo al alejarse del final, navegar entre
+  mensajes, cambiar el tamaño de la terminal o el ancho del texto (el panel lateral), cambiar cómo se muestra la
+  conversación, abrir o cerrar un grupo o deshacer. Abrir o cerrar el composer suelta el pie.
+- Los argumentos de leer y buscar (`read`, `glob`, `grep`, `list` y `skill`) ya no se muestran mientras llegan. Eran
+  dos líneas que se iban al empezar la herramienta.
+
+El código está en `packages/tui/src/routes/session/reading-floor.ts` y las pruebas en
+`packages/tui/test/solucode-texto-fijo.test.tsx`. En la primera, sin el cambio, el texto baja cuatro líneas al
+responder un permiso y otras cuatro al terminar una edición. Las otras cuatro comprueban que el panel lateral, la
+navegación, el composer y el salto al primer mensaje no dejan la conversación en blanco. Las sumó una revisión
+independiente, que encontró esos casos antes de publicar.
+
 ## Saludo al abrir
 
 Desde `.8`, la pantalla de inicio muestra bajo el logo un saludo con el primer nombre de la persona, como
@@ -146,6 +173,7 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - Finalmente aplica `parches/saludo.patch`, con el saludo de la pantalla de inicio.
 - Aplica `parches/solo-terminal.patch`, que cierra la versión web y suma la marca del router.
 - Aplica `parches/permisos-y-skills.patch`, con los permisos que preguntan, `/yolo` y las skills del repo.
+- Aplica `parches/texto-fijo.patch`, con la lectura estable.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
