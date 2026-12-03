@@ -61,4 +61,7 @@ echo "permisos que preguntan, /yolo y skills del repo, aplicados con parches/per
 git apply --check "$raiz/parches/texto-fijo.patch"
 git apply "$raiz/parches/texto-fijo.patch"
 echo "lectura estable aplicada con parches/texto-fijo.patch"
+git apply --check "$raiz/parches/consejos.patch"
+git apply "$raiz/parches/consejos.patch"
+echo "consejos del panel lateral aplicados con parches/consejos.patch"
 git --no-pager diff --stat
