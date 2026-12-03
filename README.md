@@ -43,7 +43,7 @@ La interfaz de la `.10` (el tema `solucode` y la pantalla de inicio nueva) sali�
 
 ## Permisos
 
-Lo pidió Víctor el 02-12-2026. Desde la versión que traiga `parches/permisos-y-skills.patch`:
+Lo pidió Víctor el 02-12-2026. Desde `.14`:
 
 - Pregunta antes de editar, correr un comando, abrir una URL (`webfetch`) o usar una herramienta MCP. Leer, buscar,
   cargar una skill y lanzar un subagente no preguntan. `git status`, `git diff` y `git log` tampoco. Leer un `.env` sí.
