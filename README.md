@@ -17,6 +17,7 @@ Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y la
 - pregunta antes de editar y de correr comandos, y `/yolo` acepta todo en una sesión (ver «Permisos»).
 - carga `AGENTS.md`, `CLAUDE.md` y las skills del repo, pero no su configuración (ver «Instrucciones y skills del repo»).
 - mientras el agente trabaja, lo que se está leyendo no baja (sección Lectura estable).
+- busca primero en la carpeta de trabajo, no recorre discos ni carpetas enteras, y un comando espera a lo más 60 segundos antes de pasar al fondo (sección Búsquedas acotadas).
 
 ## Solo la terminal
 
@@ -136,6 +137,31 @@ SOLUCODE los pide una vez por apertura, con la llave de `ROUTER_LLAVE`, y espera
 textos de más de 160 caracteres. Sin llave, sin red o con un router que no tenga la ruta, muestra los consejos de
 seguridad que trae y ninguno de uso. El código está en `packages/tui/src/component/tips-client.ts` y
 `packages/tui/src/feature-plugins/sidebar/consejos.tsx`, y las pruebas en `packages/tui/test/tips.test.tsx`.
+
+## Búsquedas acotadas
+
+Lo pidió Víctor el 03-12-2026. Con DeepSeek V4.1 Flash detrás de Modelo Normal, una sesión pasó 12 de sus 16 minutos
+en comandos de PowerShell que recorrían carpetas enteras para encontrar un archivo: el perfil de la persona,
+OneDrive, Temp y al final todo `C:\`. Cada uno tardó de 1 a 4 minutos, con plazos de hasta 5 minutos que fijó el
+propio modelo, y mientras corrían no aparecía nada nuevo en pantalla. Las respuestas del modelo sumaron 2 minutos.
+Desde `.17`:
+
+- Las instrucciones del sistema traen la sección `# Searching for files`: buscar primero en la carpeta de trabajo con
+  las herramientas de búsqueda, no recorrer un disco, la carpeta personal, OneDrive, Temp ni otro árbol grande, salir
+  de la carpeta de trabajo solo a una carpeta puntual y con profundidad limitada, no entrar a nada que empiece con
+  `NoClaude`, preguntar a la persona después de tres búsquedas sin resultado y avisar en una línea antes de un comando
+  que puede tardar. Va en `packages/core/src/session/runner/prompt/system.txt`, que usan Modelo Normal y Modelo Pro
+  porque sus nombres no calzan con ningún prompt propio de OpenCode. Los prompts de GPT, Kimi, Trinity y Muse no la
+  traen.
+- Un comando en primer plano espera a lo más 60 segundos, antes 2 minutos, aunque el modelo pida más. Al vencer, el
+  comando no se detiene: pasa al fondo y el modelo recibe el aviso de siempre, con el resultado cuando termine. El
+  esquema no declara un máximo, para que un modelo que pide más no reciba un error. Los comandos de fondo y Code Mode
+  quedan igual. Va en `packages/core/src/tool/plugin/shell.ts`.
+
+Las pruebas están en `packages/core/test/session-system-prompt.test.ts` y en `packages/core/test/tool-shell.test.ts`
+(«caps a longer foreground timeout at 60 seconds»). Las tres fallan sin el cambio. `script/probar.sh` corre las de la
+herramienta solo en Linux: en Windows el guion usa bash y esas pruebas arman comandos de PowerShell. Corridas desde
+PowerShell en Windows, de las 364 pruebas de los cuatro archivos tocados o relacionados pasan 339 y se omiten 25.
 
 ## Actividad durante la ejecución
 
