@@ -58,4 +58,7 @@ echo "renovación del servicio aplicada con parches/renovar-servicio.patch"
 git apply --check "$raiz/parches/permisos-y-skills.patch"
 git apply "$raiz/parches/permisos-y-skills.patch"
 echo "permisos que preguntan, /yolo y skills del repo, aplicados con parches/permisos-y-skills.patch"
+git apply --check "$raiz/parches/texto-fijo.patch"
+git apply "$raiz/parches/texto-fijo.patch"
+echo "lectura estable aplicada con parches/texto-fijo.patch"
 git --no-pager diff --stat
