@@ -5,8 +5,8 @@ SOLUCODE es OpenCode (licencia MIT, [anomalyco/opencode](https://github.com/anom
 Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y las variables `OPENCODE_*`. Los cambios están en `parches/`:
 
 - con Modelo Liviano, el razonamiento sin firma vuelve al modelo, la herramienta de comandos habla PowerShell, una búsqueda o un listado que no muestra nada dice qué significa y el entorno nombra los programas instalados. Las instrucciones van en dos partes, la de la persona y la del proyecto, para que la caché sirva en otro proyecto (secciones Modelo Liviano y Caché por orden).
-- el logo lleva un sigma blanco sobre un círculo turquesa antes de SOLUCODE, con «basado en OpenCode» debajo; se adapta al ancho de la terminal y también aparece al cerrar;
-- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.11 (basado en OpenCode 2.4.2)`;
+- el logo lleva un sigma blanco sobre un círculo turquesa antes de SOLUCODE; se adapta al ancho de la terminal y también aparece al cerrar;
+- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.11 (Solutoria)`. El actualizador exige `solucode v<versión>` seguido de un espacio, así que el sufijo se conserva;
 - el título de la ventana dice SOLUCODE;
 - mientras la terminal está abierta, descarga en segundo plano las versiones nuevas aprobadas por el router, sin opción de desactivarlo; quedan instaladas para la próxima apertura. `solucode upgrade` permite comprobar e instalar manualmente esa misma versión aprobada.
 - al terminar una respuesta, puede sugerir el próximo mensaje; Tab o flecha derecha lo copia al editor, donde se puede modificar antes de enviarlo con Enter. Escribir descarta la sugerencia.
@@ -487,6 +487,7 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - Aplica `parches/texto-fijo.patch`, con la lectura estable.
 - Aplica `parches/consejos.patch`, con los consejos del panel lateral.
 - Aplica `parches/cupo.patch`, con el cupo diario de Claude junto al nombre del modelo.
+- Aplica `parches/sin-basado-en.patch`, que quita «basado en OpenCode» del logo, del cierre, de la descripción del comando y de `--version`. Va al final; la atribución de la licencia sigue en `LICENSE` y `NOTICE`.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
