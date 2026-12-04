@@ -245,13 +245,13 @@ index 7a7a479..082184e 100644
  
    return (
      <box
-@@ -128,10 +137,27 @@ export function PromptMetadataRow(props: {
+@@ -128,10 +137,32 @@ export function PromptMetadataRow(props: {
            </box>
          </Show>
        </Show>
 +      <Show when={quota()}>
 +        {(value) => (
-+          <text id="prompt.quota" flexShrink={0} marginLeft="auto" wrapMode="none" fg={theme.text.muted}>
++          <text id="prompt.quota" flexShrink={0} marginLeft="auto" wrapMode="none" fg={props.muted ? fade(colorCupo(theme.background.base), 0.5) : colorCupo(theme.background.base)}>
 +            {value()}
 +          </text>
 +        )}
@@ -269,6 +269,11 @@ index 7a7a479..082184e 100644
 +}
 +
 +const QUOTA_GAP = 3
++
++/** SOLUCODE: el celeste de la marca; sobre fondo claro se oscurece para que se lea. */
++function colorCupo(bg: RGBA) {
++  return RGBA.fromHex(0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b > 0.6 ? "#00798A" : "#00ABC1")
++}
 +
  function fade(color: RGBA, alpha: number) {
    return RGBA.fromValues(color.r, color.g, color.b, color.a * alpha)
