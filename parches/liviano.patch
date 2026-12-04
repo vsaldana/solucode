@@ -230,10 +230,10 @@ index 5bc18ad..5bcb9f9 100644
  // `notice` are its two parts, so a renderer can show the output like a finished call's, then the notice.
 diff --git a/packages/core/src/shell/windows-powershell.ts b/packages/core/src/shell/windows-powershell.ts
 new file mode 100644
-index 0000000..a6166c2
+index 0000000..e31767c
 --- /dev/null
 +++ b/packages/core/src/shell/windows-powershell.ts
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,122 @@
 +export * as WindowsPowerShell from "./windows-powershell.js"
 +
 +import { ShellSelect } from "./select.js"
@@ -242,12 +242,17 @@ index 0000000..a6166c2
 +// rules the tool description gives, and the check that rejects `&&` and `||` before the command runs, as Reasonix does
 +// (tools/builtin/bash.go). PowerShell 7 (pwsh) accepts both operators.
 +
++// The shell's file name without folder or extension, read the same on every system: outside Windows ShellSelect.name
++// keeps a Windows path whole, so C:\Windows\...\powershell.exe would not read as powershell there.
++const shellName = (shell: string) =>
++  (shell.split(/[\\/]/).pop() ?? shell).toLowerCase().replace(/\.(?:exe|com)$/, "")
++
 +/** Windows PowerShell 5.1 (`powershell.exe`), not PowerShell 7 (`pwsh`). */
-+export const isWindowsPowerShell = (shell: string) => /^powershell(\.exe)?$/i.test(ShellSelect.name(shell))
++export const isWindowsPowerShell = (shell: string) => shellName(shell) === "powershell"
 +
 +/** The lines the shell tool description adds when the shell is PowerShell, 5.1 or 7. */
 +export const guidance = (shell: string) => {
-+  if (!ShellSelect.ps(shell)) return []
++  if (!ShellSelect.ps(shell) && !["powershell", "pwsh"].includes(shellName(shell))) return []
 +  return [
 +    "This is PowerShell, not bash: use $null instead of /dev/null, $env:NAME for environment variables, and Select-Object -First N or -Last N instead of head and tail.",
 +    isWindowsPowerShell(shell)
@@ -529,10 +534,10 @@ index 005abe4..a84a750 100644
          ].join("\n"),
 diff --git a/packages/core/test/solucode-liviano.test.ts b/packages/core/test/solucode-liviano.test.ts
 new file mode 100644
-index 0000000..e78194d
+index 0000000..68aeee7
 --- /dev/null
 +++ b/packages/core/test/solucode-liviano.test.ts
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,179 @@
 +import { describe, expect, test } from "bun:test"
 +import { Shell } from "@opencode/schema/shell"
 +import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
@@ -585,6 +590,14 @@ index 0000000..e78194d
 +    expect(WindowsPowerShell.rejection("git status && git diff", "pwsh")).toBeUndefined()
 +    expect(WindowsPowerShell.rejection("git status && git diff", "bash")).toBeUndefined()
 +    expect(WindowsPowerShell.rejection("git status; git diff", "powershell")).toBeUndefined()
++  })
++
++  // The CI runs on Linux too, where ShellSelect.name keeps a Windows path whole.
++  test("reads a Windows path to the shell the same on every system", () => {
++    expect(WindowsPowerShell.isWindowsPowerShell(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`)).toBe(true)
++    expect(WindowsPowerShell.isWindowsPowerShell(String.raw`C:\Program Files\PowerShell\7\pwsh.exe`)).toBe(false)
++    expect(WindowsPowerShell.isWindowsPowerShell("/usr/bin/pwsh")).toBe(false)
++    expect(WindowsPowerShell.guidance(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`).length).toBeGreaterThan(0)
 +  })
 +
 +  test("tells the model PowerShell's equivalents and to use the read, glob and grep tools", () => {
