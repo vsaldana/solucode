@@ -57,20 +57,30 @@ index 6f853a0..c0872df 100644
    stopReason?: StopReason
    // From the exit: newlines in the file, and why the host stopped writing it early.
 diff --git a/packages/core/src/shell/scan.ts b/packages/core/src/shell/scan.ts
-index d930faa..55eb448 100644
+index d930faa..cbb2631 100644
 --- a/packages/core/src/shell/scan.ts
 +++ b/packages/core/src/shell/scan.ts
-@@ -24,6 +24,9 @@ type Command = {
+@@ -24,6 +24,19 @@ type Command = {
    redirectWordCount?: number
    // Exclusive prefix end relative to resource for commandless or group redirects.
    redirectPrefixEnd?: number
-+  // SOLUCODE: the targets of its redirects to a file (not to another stream), as written, so a caller can tell a
-+  // read-only command from one that writes its output. A heredoc counts as `<<`.
++  // SOLUCODE: the targets of its redirects to a file (not to another stream), as written in the source with their
++  // quotes, so a caller can tell a read-only command from one that writes its output. A heredoc counts as `<<`. Only
++  // when the caller asks for them (`ScanOptions`), so the commands keep OpenCode's shape otherwise.
 +  redirects?: string[]
++}
++
++// SOLUCODE: what a caller asks the scan to add to each command.
++export type ScanOptions = { readonly redirects?: boolean }
++
++// SOLUCODE: drops the redirect targets nobody asked for.
++const shaped = (commands: Command[], options: ScanOptions) => {
++  if (!options.redirects) for (const command of commands) delete command.redirects
++  return commands
  }
  
  // Opaque describes a parsing limitation, not a permission decision.
-@@ -207,6 +210,8 @@ type BashState = {
+@@ -207,6 +220,8 @@ type BashState = {
    hereString: boolean
    hasRedirect: boolean
    hasFileRedirect: boolean
@@ -79,19 +89,37 @@ index d930faa..55eb448 100644
    compoundEnd: boolean
    // A list operator (&&, ||, |, |&) still awaits its right-hand command.
    dangling: boolean
-@@ -298,8 +303,10 @@ function finishBashWord(state: BashState) {
+@@ -225,7 +240,7 @@ type BashEvaluation = "arithmetic" | "binding" | "deferred"
+ // Dash alike, so it is the default.
+ export type Dialect = "bash" | "zsh" | "posix"
+ 
+-export function scan(input: string, dialect: Dialect = "posix"): Result {
++export function scan(input: string, dialect: Dialect = "posix", options: ScanOptions = {}): Result {
+   if (input.length > MAX_INPUT_LENGTH) return { kind: "opaque", reason: "invalid-structure" }
+   const context: BashContext = { remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH, dialect }
+   const result = scanBash(input, 0, 0, context)
+@@ -236,7 +251,7 @@ export function scan(input: string, dialect: Dialect = "posix"): Result {
+     (context.evalSink || ((context.boundBracket || context.sinkBracket) && context.variableSink))
+   )
+     return { kind: "opaque", reason: "dynamic-execution" }
+-  return { kind: "scanned", commands: result.commands }
++  return { kind: "scanned", commands: shaped(result.commands, options) }
+ }
+ 
+ function bashStatement(state: BashState) {
+@@ -298,8 +313,10 @@ function finishBashWord(state: BashState) {
      state.rawWords.push(state.input.slice(state.wordStart, state.wordEnd))
    }
    if (state.redirectTarget) {
 -    if (!state.dupRedirect || !/^(?:\d+-?|-)$/.test(state.input.slice(state.wordStart, state.wordEnd)))
 +    if (!state.dupRedirect || !/^(?:\d+-?|-)$/.test(state.input.slice(state.wordStart, state.wordEnd))) {
        state.hasFileRedirect = true
-+      state.redirects.push(state.word)
++      state.redirects.push(state.input.slice(state.wordStart, state.wordEnd))
 +    }
      state.redirectPrefixEnd ??= state.wordEnd
    }
    state.redirectTarget = false
-@@ -398,6 +405,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false)
+@@ -398,6 +415,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false)
        ...(state.redirectWordCount !== undefined && state.redirectWordCount < state.words.length
          ? { redirectWordCount: state.redirectWordCount - name }
          : {}),
@@ -99,7 +127,7 @@ index d930faa..55eb448 100644
      }
      state.commands.push(command)
      const builtin = bashBuiltinIndex(state)
-@@ -458,6 +466,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false)
+@@ -458,6 +476,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false)
          words: [prefixToken],
          rawWords: [prefixToken],
          redirectPrefixEnd: prefixEnd,
@@ -107,7 +135,7 @@ index d930faa..55eb448 100644
        }
        state.commands.push(command)
        owner = command
-@@ -482,6 +491,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false)
+@@ -482,6 +501,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false)
    state.dupRedirect = false
    state.hasRedirect = false
    state.hasFileRedirect = false
@@ -115,7 +143,7 @@ index d930faa..55eb448 100644
    state.redirectWordCount = undefined
    state.redirectPrefixEnd = undefined
    state.ampersandRedirectWords = undefined
-@@ -528,6 +538,7 @@ function scanBash(
+@@ -528,6 +548,7 @@ function scanBash(
      hereString: false,
      hasRedirect: false,
      hasFileRedirect: false,
@@ -123,7 +151,7 @@ index d930faa..55eb448 100644
      compoundEnd: false,
      dangling: false,
      outer,
-@@ -737,6 +748,7 @@ function scanBashOperatorOrSeparator(
+@@ -737,6 +758,7 @@ function scanBashOperatorOrSeparator(
        const delimiter = bashHeredocDelimiter(input, index + redirect.length, redirect === "<<-", context.dialect)
        if (!delimiter) return { kind: "opaque", reason: "invalid-redirect" }
        state.hasFileRedirect = true
@@ -131,7 +159,23 @@ index d930faa..55eb448 100644
        state.redirectPrefixEnd ??=
          " \t".includes(input[index + redirect.length] ?? "") ? index + redirect.length : delimiter.end + 1
        state.heredocs.push(delimiter)
-@@ -1876,6 +1888,8 @@ function scanPowerShellList(
+@@ -1835,13 +1857,13 @@ function bashHeredoc(
+   }
+ }
+ 
+-export function scanPowerShell(input: string): Result {
++export function scanPowerShell(input: string, options: ScanOptions = {}): Result {
+   if (input.length > MAX_INPUT_LENGTH) return { kind: "opaque", reason: "invalid-structure" }
+   // PowerShell's Unicode quotes, dashes, and whitespace differ from JavaScript's token rules.
+   if (/[\0\u0085\u2013-\u2015\u2018-\u201e\ufeff]/.test(input)) return { kind: "opaque", reason: "invalid-structure" }
+   const result = scanPowerShellList(input, 0, 0, { remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH })
+   if (result.kind === "opaque") return result
+-  return { kind: "scanned", commands: result.commands }
++  return { kind: "scanned", commands: shaped(result.commands, options) }
+ }
+ 
+ type PowerShellClause = "member" | "block" | "if" | "try" | "clause" | "switch" | "paren" | "do" | undefined
+@@ -1876,6 +1898,8 @@ function scanPowerShellList(
    let memberChainStart: number | undefined
    let hasMemberAccess = false
    let hasFileRedirect = false
@@ -140,16 +184,16 @@ index d930faa..55eb448 100644
    let stopParsing = false
    let commandEnd = start
    let statementHead = true
-@@ -1911,7 +1925,7 @@ function scanPowerShellList(
+@@ -1911,7 +1935,7 @@ function scanPowerShellList(
        rawWords.push(input.slice(wordStart, end))
        wordEnds.push(end)
        dangling = false
 -    }
-+    } else redirects.push(word)
++    } else redirects.push(input.slice(wordStart, end))
      commandEnd = end
      redirectTarget = false
      word = ""
-@@ -1926,6 +1940,7 @@ function scanPowerShellList(
+@@ -1926,6 +1950,7 @@ function scanPowerShellList(
          rawWords: [...rawWords],
          wordEnds: wordEnds.map((value) => value - segment),
          ...(statementHead && !invocation && !expression && !clause ? { statementHead: true as const } : {}),
@@ -157,7 +201,7 @@ index d930faa..55eb448 100644
        })
      else if (
        (!expression && !clause && invocation) ||
-@@ -1940,6 +1955,7 @@ function scanPowerShellList(
+@@ -1940,6 +1965,7 @@ function scanPowerShellList(
      wordEnds.length = 0
      redirectTarget = false
      hasFileRedirect = false
@@ -165,7 +209,7 @@ index d930faa..55eb448 100644
      invocation = false
      expression = initialExpression
      clause = initialClause
-@@ -2157,6 +2173,7 @@ function scanPowerShellList(
+@@ -2157,6 +2183,7 @@ function scanPowerShellList(
        wordEnds.length = 0
        expression = false
        hasFileRedirect = false
@@ -175,10 +219,10 @@ index d930faa..55eb448 100644
        continue
 diff --git a/packages/core/src/shell/search.ts b/packages/core/src/shell/search.ts
 new file mode 100644
-index 0000000..3ee1cf3
+index 0000000..d3650e0
 --- /dev/null
 +++ b/packages/core/src/shell/search.ts
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,196 @@
 +export * as ShellSearch from "./search.js"
 +
 +import { ShellScan } from "./scan.js"
@@ -250,21 +294,98 @@ index 0000000..3ee1cf3
 +  "pop-location",
 +])
 +
-+// Where a redirect may send output without writing a file.
-+const DISCARD = new Set(["$null", "/dev/null", "nul"])
++// Where a redirect may send output without writing a file, as each shell reads the target. In bash, `> nul` and
++// `> '$null'` write a file, and so does `> '$null'` in PowerShell.
++const DISCARD = { powershell: new Set(["$null", "nul"]), posix: new Set(["/dev/null"]) }
 +
-+// Options that make a listed command write or run something: find's actions, fd's --exec, sort's output file and
-+// tree's output file.
-+const writes = (verb: string, args: readonly string[]) => {
-+  if (verb === "find")
-+    return args.some((arg) => /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/.test(arg))
-+  if (verb === "fd") return args.some((arg) => /^--exec(?:-batch)?(?:=|$)/.test(arg) || /^-[A-Za-z]*[xX]/.test(arg))
-+  // `-o`, `-ofile` or a cluster that ends in o, but not PowerShell's `sort -Top`.
-+  if (verb === "sort") return args.some((arg) => /^--output(?:=|$)/.test(arg) || /^-(?:o|[A-Za-z]*o$)/.test(arg))
-+  if (verb === "tree") return args.some((arg) => /^-o/.test(arg))
-+  // uniq writes to a second file operand.
-+  if (verb === "uniq") return args.filter((arg) => !arg.startsWith("-")).length > 1
++// A command's operands: the words that are not options, `-` (standard input or output) and every word after `--`.
++const operands = (args: readonly string[]) => {
++  const end = args.indexOf("--")
++  const options = end === -1 ? args : args.slice(0, end)
++  return [...options.filter((arg) => arg === "-" || !arg.startsWith("-")), ...(end === -1 ? [] : args.slice(end + 1))]
++}
++
++// Options that take a listed command out of the list: it writes a file, runs another program or follows a file
++// forever. `alias` is a PowerShell alias, such as `sort` for Sort-Object, rather than the program of that name.
++const excluded = (verb: string, args: readonly string[], alias: boolean) => {
++  switch (verb) {
++    case "find":
++      return args.some((arg) => /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/.test(arg))
++    case "fd":
++      return args.some((arg) => /^--exec(?:-batch)?(?:=|$)/.test(arg) || /^-[A-Za-z]*[xX]/.test(arg))
++    // GNU sort writes with -o in any short cluster or any abbreviation of --output, and runs --compress-program.
++    // Windows sort writes with /O.
++    case "sort":
++      return !alias && args.some((arg) => /^-[^-]*o/.test(arg) || /^--(?:o|co)/.test(arg) || /^\/o/i.test(arg))
++    // rg runs the --pre program on each file.
++    case "rg":
++      return args.some((arg) => /^--pre(?:-glob)?(?:=|$)/.test(arg))
++    // tree writes with -o, and -R and -H make it write HTML files.
++    case "tree":
++      return args.some((arg) => /^-[^-]*[oRH]/.test(arg))
++    // uniq writes to its second operand.
++    case "uniq":
++      return operands(args).length > 1
++    // Following a file never ends: that is a log watched in the background, not a search.
++    case "tail":
++      return args.some((arg) => /^-[^-]*[fF]/.test(arg) || /^--f/.test(arg))
++    case "get-content":
++    case "gc":
++    case "type":
++    case "cat":
++      return args.some((arg) => /^-wai/i.test(arg))
++  }
 +  return false
++}
++
++// PowerShell code outside strings and comments, or undefined when it cannot be read that simply: a here-string, an
++// unclosed string or comment, or a `$(...)` inside a string, which runs code.
++const powerShellCode = (command: string) => {
++  let code = ""
++  for (let index = 0; index < command.length; index++) {
++    const char = command[index]
++    const next = command[index + 1]
++    if (char === "`") {
++      index++
++      code += " "
++      continue
++    }
++    if (char === "@" && (next === "'" || next === '"')) return
++    if (char === "<" && next === "#") {
++      const end = command.indexOf("#>", index + 2)
++      if (end === -1) return
++      index = end + 1
++      code += " "
++      continue
++    }
++    if (char === "#" && (index === 0 || /[\s;|&(){}]/.test(command[index - 1]))) {
++      const end = command.indexOf("\n", index)
++      if (end === -1) break
++      index = end - 1
++      continue
++    }
++    if (char === "'") {
++      // A doubled quote inside closes the string and opens it again, which reads the same.
++      const end = command.indexOf("'", index + 1)
++      if (end === -1) return
++      index = end
++      code += " "
++      continue
++    }
++    if (char === '"') {
++      let end = index + 1
++      for (; end < command.length && command[end] !== '"'; end++) {
++        if (command[end] === "`") end++
++        else if (command[end] === "$" && command[end + 1] === "(") return
++      }
++      if (end >= command.length) return
++      index = end
++      code += " "
++      continue
++    }
++    code += char
++  }
++  return code
 +}
 +
 +const name = (word: string) => word.toLowerCase().replace(/\.(?:exe|com)$/, "")
@@ -272,25 +393,34 @@ index 0000000..3ee1cf3
 +/** Whether every command in `command`, as `shell` reads it, is a read-only search or listing. */
 +export function is(command: string, shell: string): boolean {
 +  try {
-+    // ShellSelect.name keeps the extension outside Windows, so "cmd.exe" would not read as cmd there.
++    // ShellSelect.name keeps the extension outside Windows, so "cmd.exe" or "pwsh.exe" would not read as that shell.
 +    const shellName = name(ShellSelect.name(shell))
 +    // cmd.exe quotes and escapes differently from every scanner here.
 +    if (shellName === "cmd") return false
-+    const scanned = ShellSelect.ps(shell)
-+      ? ShellScan.scanPowerShell(command)
-+      : ShellScan.scan(command, shellName === "bash" || shellName === "zsh" ? shellName : "posix")
++    const powershell = ShellSelect.ps(shellName)
++    if (powershell) {
++      // An assignment sets a property, such as `$_.IsReadOnly = $true`, and a `[Type]` reaches .NET, such as
++      // `[IO.StreamWriter]'out'`. Neither is a search, wherever it appears.
++      const code = powerShellCode(command)
++      if (code === undefined || /[=[]/.test(code)) return false
++    }
++    const scanned = powershell
++      ? ShellScan.scanPowerShell(command, { redirects: true })
++      : ShellScan.scan(command, shellName === "bash" || shellName === "zsh" ? shellName : "posix", { redirects: true })
 +    if (scanned.kind === "opaque" || scanned.commands.length === 0) return false
++    const discard = powershell ? DISCARD.powershell : DISCARD.posix
 +    return scanned.commands.every((item) => {
-+      if (item.redirects?.some((target) => !DISCARD.has(target.toLowerCase()))) return false
-+      const verb = name(item.words[0] ?? "")
-+      return VERBS.has(verb) && !writes(verb, item.words.slice(1))
++      if (item.redirects?.some((target) => !discard.has(powershell ? target.toLowerCase() : target))) return false
++      const word = item.words[0] ?? ""
++      const verb = name(word)
++      return VERBS.has(verb) && !excluded(verb, item.words.slice(1), powershell && verb === word.toLowerCase())
 +    })
 +  } catch {
 +    return false
 +  }
 +}
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index ccccf26..cc22490 100644
+index ccccf26..01babd4 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
 @@ -24,9 +24,12 @@ import { Shell } from "../../shell.js"
@@ -485,7 +615,20 @@ index ccccf26..cc22490 100644
                        ? waiting.pipe(
                            Effect.timeoutOption(finalTimeout),
                            Effect.flatMap((result) =>
-@@ -585,7 +635,7 @@ export const Plugin = {
+@@ -566,9 +616,10 @@ export const Plugin = {
+                   if (outcome.type === "cancelled") return yield* cancelled(info, job.id)
+                   const result = outcome.result
+                   if (result?.type === "backgrounded") {
+-                    yield* shell.timeout(info.id, 0)
++                    // SOLUCODE: a search the user moves to the background keeps its timeout, which still stops it.
++                    if (!search) yield* shell.timeout(info.id, 0)
+                     const elapsed = "timedOut" in result ? finalTimeout : undefined
+-                    finalTimeout = 0
++                    if (!search) finalTimeout = 0
+                     yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
+                     return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
+                   }
+@@ -585,7 +636,7 @@ export const Plugin = {
                  "gen_ai.tool.call.id": context.id,
                  ...(background ? { "opencode.shell.background": true } : {}),
                }),
@@ -552,10 +695,10 @@ index 874c172..c269bdb 100644
 +})
 diff --git a/packages/core/test/shell-search.test.ts b/packages/core/test/shell-search.test.ts
 new file mode 100644
-index 0000000..b65a769
+index 0000000..8fe48c5
 --- /dev/null
 +++ b/packages/core/test/shell-search.test.ts
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,159 @@
 +import { describe, expect, test } from "bun:test"
 +import { ShellSearch } from "@opencode/core/shell/search"
 +
@@ -573,17 +716,20 @@ index 0000000..b65a769
 +        String.raw`gci -r -fi *.txt | sls 'a|b'`,
 +        "dir *> $null",
 +        "dir 2>&1",
-+        String.raw`Get-Content -Wait -LiteralPath 'C:\t\a.txt'`,
++        "ls > NUL",
++        "Select-String -Pattern 'a=b' -Path x",
++        "gc log -Tail 5",
 +        "Test-Path x; Resolve-Path x; Get-Item x | Format-List",
 +        "Get-ChildItem | Measure-Object | Out-String",
 +        "Get-ChildItem | Sort-Object Length -Descending | Format-Table Name, Length",
++        // PowerShell's sort is Sort-Object, which writes nothing.
++        "Get-ChildItem | sort -Property Length",
 +        String.raw`cd C:\proyecto; Get-ChildItem -Recurse -Depth 2`,
-+        String.raw`$carpeta = 'C:\proyecto'; Get-ChildItem $carpeta`,
 +        "findstr /s /i foo *.txt",
 +        "where.exe node",
 +        String.raw`tree /F C:\proyecto`,
 +        "Get-ChildItem\nSelect-String foo bar",
-+        "# Busca\nGet-ChildItem",
++        "# it's a search\nGet-ChildItem",
 +      ].filter((command) => !powershell(command)),
 +    ).toEqual([])
 +  })
@@ -593,6 +739,7 @@ index 0000000..b65a769
 +      [
 +        "rg 'a|b' src",
 +        'rg "a|b;c" src | head -20',
++        "rg --type ts foo",
 +        "find / -name x 2>/dev/null | head -20",
 +        "grep -r foo . > /dev/null 2>&1",
 +        "ls -la && du -sh * | sort -h",
@@ -600,7 +747,8 @@ index 0000000..b65a769
 +        "fd -HI foo",
 +        "locate foo | uniq -c",
 +        "LC_ALL=C grep foo x",
-+        "tail -f /tmp/x",
++        "tail -n 20 /tmp/x",
++        "tree -L 2",
 +        "cat a b | sort -u",
 +      ].filter((command) => !bash(command)),
 +    ).toEqual([])
@@ -652,10 +800,54 @@ index 0000000..b65a769
 +    ).toEqual([])
 +  })
 +
++  test("does not take a listed command that sets, writes or runs something as a search", () => {
++    // An assignment or a .NET type, anywhere outside a string, and a file named $null.
++    expect(
++      [
++        "Get-ChildItem | Where-Object { $_.IsReadOnly = $true }",
++        "(Get-Item x).Attributes = 'Hidden'; Get-ChildItem",
++        "$f = Get-Item x; Get-ChildItem",
++        String.raw`$carpeta = 'C:\proyecto'; Get-ChildItem $carpeta`,
++        "Get-ChildItem | Where-Object { [IO.StreamWriter]'y' }",
++        "sort.exe /O out in",
++        "ls > '$null'",
++      ].filter(powershell),
++    ).toEqual([])
++    // Options that write or run, and targets that only PowerShell discards.
++    expect(
++      [
++        "sort -uof out in",
++        "sort --out=x in",
++        "sort --outp x in",
++        "sort --compress-program=gzip in",
++        "uniq - out",
++        "uniq -- -x out",
++        "rg --pre cat x",
++        "rg --pre-glob '*.gz' x",
++        "tree -R",
++        "tree -H .",
++        "ls > nul",
++        "ls > '$null'",
++        "ls 2>$null",
++      ].filter(bash),
++    ).toEqual([])
++  })
++
++  test("does not take following a file as a search", () => {
++    expect(["tail -f x", "tail -F x", "tail --follow=name x", "tail -n 5 -f x"].filter(bash)).toEqual([])
++    expect(["Get-Content -Wait x", "gc x -Tail 5 -Wait", "cat x -Wait"].filter(powershell)).toEqual([])
++  })
++
 +  test("keeps quoted separators and redirects inside their word", () => {
 +    expect(powershell("Select-String -Pattern 'a|b; npm ci > x' -Path y")).toBe(true)
 +    expect(bash(`rg "foo|bar; rm -rf x > y" src`)).toBe(true)
 +    expect(bash("rg 'a|b' src | npm ci")).toBe(false)
++  })
++
++  test("reads PowerShell by the shell's name, with or without .exe", () => {
++    // Only PowerShell discards into $null, so these are searches only when read as PowerShell.
++    for (const shell of ["pwsh.exe", "/usr/bin/pwsh.exe", "powershell.exe"])
++      expect(ShellSearch.is("Get-ChildItem 2>$null", shell)).toBe(true)
 +  })
 +
 +  test("fails toward not a search", () => {
@@ -667,22 +859,26 @@ index 0000000..b65a769
 +  })
 +})
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index ac6e806..70bcd86 100644
+index ac6e806..fbed626 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
-@@ -271,6 +271,11 @@ const progressOverflowCommand = (bytes: number, release: string) =>
+@@ -271,6 +271,15 @@ const progressOverflowCommand = (bytes: number, release: string) =>
    isWindows
      ? `[Console]::Out.Write(('x' * ${bytes})); while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 50 }`
      : `head -c ${bytes} /dev/zero | tr '\\0' 'x'; while [ ! -e '${release}' ]; do sleep 0.05; done`
 +// SOLUCODE: what the model gets for a search stopped at its timeout.
 +const stoppedNotice = (seconds: number) =>
 +  `Search stopped after its timeout of ${seconds} seconds. The output above is what it found before that. Do not rerun it as it is, wider or in the background: narrow it to one specific folder or a smaller depth.`
-+// SOLUCODE: a read-only search that prints what it found and keeps going, like a walk of a whole drive.
-+const searchCommand = (file: string) => (isWindows ? `Get-Content -Wait -LiteralPath '${file}'` : `tail -f '${file}'`)
++// SOLUCODE: a read-only search that prints what it found and keeps working, like a walk of a whole drive. It is not
++// `tail -f` or `Get-Content -Wait`: following a file is not a search.
++const searchCommand = (file: string) =>
++  isWindows
++    ? `Get-Content -LiteralPath '${file}'; Get-Item -LiteralPath '${file}' | Where-Object { while ($true) { } }`
++    : `cat '${file}'; cat /dev/zero | wc -c`
  
  const withSession = <A, E, R>(directory: string, body: (registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
    Effect.gen(function* () {
-@@ -1483,6 +1488,8 @@ describe("ShellTool", () => {
+@@ -1483,6 +1492,8 @@ describe("ShellTool", () => {
      { timeout: 15_000 },
    )
  
@@ -691,7 +887,7 @@ index ac6e806..70bcd86 100644
    it.live("moves a foreground timeout to the background and delivers its original process result once", () =>
      withTempDir((tmp) => {
        reset()
-@@ -1497,7 +1504,7 @@ describe("ShellTool", () => {
+@@ -1497,7 +1508,7 @@ describe("ShellTool", () => {
            )
            const result = yield* executeTool(
              registry,
@@ -700,7 +896,7 @@ index ac6e806..70bcd86 100644
            )
            const id = ID.make(String(result.metadata?.shellID))
            const shell = yield* Shell.Service
-@@ -1518,11 +1525,11 @@ describe("ShellTool", () => {
+@@ -1518,11 +1529,11 @@ describe("ShellTool", () => {
              output: expect.any(String),
              wallTimeSeconds: expect.any(Number),
            })
@@ -714,7 +910,7 @@ index ac6e806..70bcd86 100644
            })
            expect(info.status).toBe("running")
            expect((yield* shell.list()).map((item) => item.id)).toEqual([id])
-@@ -1565,6 +1572,7 @@ describe("ShellTool", () => {
+@@ -1565,6 +1576,7 @@ describe("ShellTool", () => {
      }),
    )
  
@@ -722,7 +918,7 @@ index ac6e806..70bcd86 100644
    it.live("preserves a timeout-promoted command's eventual failure", () =>
      withTempDir((tmp) => {
        reset()
-@@ -1578,7 +1586,7 @@ describe("ShellTool", () => {
+@@ -1578,7 +1590,7 @@ describe("ShellTool", () => {
            )
            const result = yield* executeTool(
              registry,
@@ -731,7 +927,7 @@ index ac6e806..70bcd86 100644
            )
            const id = ID.make(String(result.metadata?.shellID))
            yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
-@@ -1622,6 +1630,298 @@ describe("ShellTool", () => {
+@@ -1622,6 +1634,346 @@ describe("ShellTool", () => {
      }),
    )
  
@@ -911,6 +1107,54 @@ index ac6e806..70bcd86 100644
 +    }),
 +  )
 +
++  // SOLUCODE: a search the user moves to the background, alone or with the rest of the session, keeps its timeout.
++  // Moving it there does not let it walk the disk for longer.
++  it.effect("keeps a search's timeout when the user moves it to the background", () =>
++    withTempDir((tmp) => {
++      reset()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const shell = yield* Shell.Service
++          const jobs = yield* Job.Service
++          const bus = yield* Bus.Service
++          const notices = yield* Queue.unbounded<unknown>()
++          yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
++            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
++            Stream.runForEach((event) => Queue.offer(notices, event.data.item.payload)),
++            Effect.forkScoped({ startImmediately: true }),
++          )
++          const file = yield* writeFound(tmp.path)
++          const alone = yield* startForeground(registry, { command: searchCommand(file) }, "call-search-moved")
++          yield* untilOutput(alone.shellID)
++          yield* jobs.background(alone.shellID)
++          expect((yield* Fiber.join(alone.fiber)).metadata).toMatchObject({ status: "running", shellID: alone.shellID })
++          const together = yield* startForeground(registry, { command: searchCommand(file) }, "call-search-moved-all")
++          yield* untilOutput(together.shellID)
++          // The session's move reaches only a call already waiting on its job.
++          while ((yield* jobs.backgroundAll({ sessionID })).length === 0) yield* Effect.promise(() => Bun.sleep(10))
++          expect((yield* Fiber.join(together.fiber)).metadata).toMatchObject({
++            status: "running",
++            shellID: together.shellID,
++          })
++          yield* TestClock.adjust("119 seconds")
++          yield* Effect.promise(() => Bun.sleep(100))
++          for (const id of [alone.shellID, together.shellID]) expect((yield* shell.get(id)).status).toBe("running")
++          yield* TestClock.adjust("2 seconds")
++          expect(yield* endedStatus(alone.shellID)).toBe("timeout")
++          expect(yield* endedStatus(together.shellID)).toBe("timeout")
++          // Each one tells the model what it found, with the search's notice.
++          type Notice = { text?: string; metadata?: { shellID?: string } }
++          const heard = [yield* Queue.take(notices), yield* Queue.take(notices)] as Notice[]
++          for (const id of [alone.shellID, together.shellID]) {
++            const notice = heard.find((item) => item.metadata?.shellID === id)
++            expect(notice?.text).toContain("match")
++            expect(notice?.text).toContain(`\n\n${stoppedNotice(120)}`)
++          }
++        }),
++      )
++    }),
++  )
++
 +  // SOLUCODE: Code Mode keeps OpenCode's behavior. A search that a direct call stops at its timeout moves to the
 +  // background there.
 +  it.live("stops a direct search but moves a Code Mode one to the background at its timeout", () =>
@@ -1030,7 +1274,7 @@ index ac6e806..70bcd86 100644
    it.live("still cancels a timeout-promoted shell through its existing job handle", () =>
      withTempDir((tmp) => {
        reset()
-@@ -1629,7 +1929,7 @@ describe("ShellTool", () => {
+@@ -1629,7 +1981,7 @@ describe("ShellTool", () => {
          Effect.gen(function* () {
            const result = yield* executeTool(
              registry,
@@ -1039,7 +1283,7 @@ index ac6e806..70bcd86 100644
            )
            const id = ID.make(String(result.metadata?.shellID))
            const shell = yield* Shell.Service
-@@ -1985,7 +2285,8 @@ describe("ShellTool", () => {
+@@ -1985,7 +2337,8 @@ describe("ShellTool", () => {
              Stream.runHead,
              Effect.forkScoped({ startImmediately: true }),
            )
@@ -1049,7 +1293,7 @@ index ac6e806..70bcd86 100644
            const shellID = typeof settled.metadata?.shellID === "string" ? settled.metadata.shellID : undefined
            expect(settled.metadata).toMatchObject({ truncated: false })
            expect(shellID).toStartWith("sh_")
-@@ -2016,7 +2317,7 @@ describe("ShellTool", () => {
+@@ -2016,7 +2369,7 @@ describe("ShellTool", () => {
            expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
              text: expect.stringMatching(
                new RegExp(
@@ -1058,7 +1302,7 @@ index ac6e806..70bcd86 100644
                ),
              ),
              description: idleCommand,
-@@ -2124,16 +2425,17 @@ describe("ShellTool", () => {
+@@ -2124,16 +2477,17 @@ describe("ShellTool", () => {
              yield* shell.timeout(timedShellID, 50)
              expect((yield* shell.wait(timedShellID)).status).toBe("timeout")
  
@@ -1078,7 +1322,7 @@ index ac6e806..70bcd86 100644
              expect((yield* shell.get(clearedShellID)).status).toBe("running")
              yield* shell.remove(clearedShellID)
            }),
-@@ -2606,6 +2908,27 @@ describe("ShellTool stopped", () => {
+@@ -2606,6 +2960,27 @@ describe("ShellTool stopped", () => {
      }),
    )
  
