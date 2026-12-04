@@ -21,6 +21,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Prepara la versión fija
         run: bash script/aplicar.sh "$(cat VERSION | tr -d '\r\n')" upstream
+      - name: Inventario de superficie
+        if: runner.os == 'Linux'
+        run: |
+          bash script/inventario.sh upstream > inventario-nuevo.txt
+          if ! diff -u inventario.txt inventario-nuevo.txt; then
+            echo "::error::Cambió la superficie de SOLUCODE (comandos, rutas, flags, variables o destinos de red). Mira cada línea de la diferencia, decide qué hacer con lo nuevo y regenera: bash script/inventario.sh <clon> > inventario.txt"
+            exit 1
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -38,6 +46,14 @@ jobs:
           curl -fL --retry 3 https://github.com/vsaldana/solucode/releases/download/v2.4.2-solucode.2/solucode-windows-x64.zip -o previous.zip
           echo '9bd8ed8eb6c1510b3d172b9a7d91242160a84b18cf1c50178f3e605b067b6b57  previous.zip' | sha256sum --check
           unzip -q previous.zip -d previous
+      # El primer arranque de powershell.exe y de la CLI en el runner de Windows tarda decenas de segundos, y la
+      # primera prueba que los lanza vencía su plazo. Aquí ese arranque se paga fuera de las pruebas.
+      - name: Calienta PowerShell y la CLI
+        if: runner.os == 'Windows'
+        working-directory: upstream
+        run: |
+          time powershell.exe -NoProfile -NonInteractive -Command "Get-Process -Id \$PID | Out-Null; Write-Output listo"
+          time (cd packages/cli && bun run src/index.ts --version) || true
       - name: Pruebas y tipos
         working-directory: upstream
         env:

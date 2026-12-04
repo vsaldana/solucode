@@ -476,32 +476,70 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 ## Cómo se arma
 
 - `VERSION` es la versión de OpenCode de la que parte SOLUCODE.
-- `REVISION` es la revisión SOLUCODE para compilaciones manuales; los releases usan el tag completo, también dentro del ejecutable y del servicio.
-- `script/aplicar.sh <versión> <carpeta>` trae OpenCode en esa versión y le aplica `parches/solucode.patch`. Si el parche ya no calza, prueba `parches/marca.py`, que hace los mismos cambios buscando los textos.
-- Después aplica obligatoriamente `parches/sugerencias.patch`; si no calza, falla y hay que adaptarlo. Usa una carpeta nueva: el guion no borra destinos existentes.
-- Aplica también `parches/autoactualizacion.patch`, con el cliente de actualizaciones y sus pruebas de Windows.
-- Aplica `parches/sigma.patch`, con el emblema de marca para la terminal. Su paleta fija pertenece al dibujo; el nombre y la leyenda conservan los colores del tema.
-- Aplica `parches/actividad.patch`, con las vistas parciales de herramientas, su estado actual y el contador de ejecución.
-- Aplica `parches/carpeta-personal.patch`, con el aviso cuando la carpeta de trabajo es la carpeta personal.
-- Aplica `parches/actualizacion-obligatoria.patch`, que hace obligatoria la actualización aprobada por el router.
-- Finalmente aplica `parches/saludo.patch`, con el saludo de la pantalla de inicio.
-- Aplica `parches/solo-terminal.patch`, que cierra la versión web y suma la marca del router.
-- Aplica `parches/permisos-y-skills.patch`, con los permisos que preguntan, `/yolo` y las skills del repo.
-- Aplica `parches/texto-fijo.patch`, con la lectura estable.
-- Aplica `parches/consejos.patch`, con los consejos del panel lateral.
-- Aplica `parches/cupo.patch`, con el cupo diario junto al nombre del modelo.
-- Aplica `parches/sin-basado-en.patch`, que quita «basado en OpenCode» del logo, del cierre, de la descripción del comando y de `--version`. Va al final; la atribución de la licencia sigue en `LICENSE` y `NOTICE`.
-- `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
+- `REVISION` es la revisión SOLUCODE. Las compilaciones manuales la usan; los releases usan el tag completo, también dentro del ejecutable y del servicio. El tag de un release tiene que ser `v<VERSION>-solucode.<REVISION>`: `script/plan.sh` rechaza cualquier otro, porque el tag decide qué OpenCode se compila y `VERSION`, sobre cuál se probaron los parches.
+- `parches/serie` lista los parches en el orden en que se aplican. Es la única lista: un parche nuevo se anota ahí.
+- `script/aplicar.sh <versión> <carpeta>` trae OpenCode en esa versión y aplica la serie con `git apply` estricto. Usa una carpeta nueva: el guion no borra destinos existentes. Si un parche no calza, falla y dice cuál. Solo el primero, `solucode.patch`, tiene respaldo: `parches/marca.py` hace los mismos cambios buscando los textos.
+- `inventario.txt` es la superficie de la versión publicada: comandos, rutas del servicio, herramientas, flags, variables de entorno y destinos de red. Lo escribe `script/inventario.sh`, y `verificar.yml` falla si cambió sin regenerarlo. La diferencia queda en el PR, a la vista de quien revisa.
+- `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. Corre todos los grupos aunque uno falle y al final dice cuáles fallaron. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
-  - cada lunes revisa si hay una versión nueva de OpenCode y publica un prerelease, o abre un issue si no compila.
+  - cada lunes revisa si hay una versión nueva de OpenCode y arma el informe de `script/impacto.sh`. Si los parches aplican y compila, publica el prerelease de prueba `v<nueva>-solucode.0`; si no, abre un issue con el informe.
+
+Los parches, en orden:
+
+| Parche | Qué trae |
+|---|---|
+| `solucode` | La marca: el comando `solucode`, el logo, el título de la ventana y `--version`. |
+| `sugerencias` | La sugerencia del próximo mensaje. |
+| `autoactualizacion` | El cliente de actualizaciones y sus pruebas de Windows. |
+| `sigma` | El emblema de marca para la terminal. Su paleta fija pertenece al dibujo; el nombre y la leyenda conservan los colores del tema. |
+| `actividad` | Las vistas parciales de herramientas, su estado actual y el contador de ejecución. |
+| `carpeta-personal` | El aviso cuando la carpeta de trabajo es la carpeta personal. |
+| `actualizacion-obligatoria` | La actualización aprobada por el router pasa a ser obligatoria. |
+| `saludo` | El saludo de la pantalla de inicio. |
+| `actualizacion-reintento` | El reemplazo espera al antivirus. |
+| `solo-terminal` | Cierra la versión web y los editores, y suma la marca del router. |
+| `renovar-servicio` | El ayudante de las terminales no impide renovar el servicio. |
+| `permisos-y-skills` | Los permisos que preguntan, `/yolo` y las skills del repo. |
+| `texto-fijo` | La lectura estable. |
+| `consejos` | Los consejos del panel lateral. |
+| `busquedas` | Las búsquedas acotadas y el tope de 120 segundos. |
+| `liviano` | Modelo Liviano. |
+| `cache` | La caché por orden. |
+| `cupo` | El cupo diario junto al nombre del modelo. |
+| `sin-basado-en` | Quita «basado en OpenCode» del logo, del cierre, de la descripción del comando y de `--version`. Va al final; la atribución de la licencia sigue en `LICENSE` y `NOTICE`. |
 
 ## Pasar a una versión nueva de OpenCode
 
-1. Revisa el prerelease automático, o el issue si no compiló.
-2. Si hace falta, ajusta `parches/marca.py`. En un clon nuevo de OpenCode aplica solo `marca.py` para regenerar `parches/solucode.patch`; después adapta `parches/sugerencias.patch` por separado, sin duplicar los cambios de marca. Regenera el cliente y ejecuta `verificar.yml` antes de publicar.
-3. Sube `VERSION`, haz commit y crea el tag `v<nueva>-solucode.1`.
-4. En conversusgo, cambia la versión fija del instalador del router (`apps/router`).
+El 04-12-2026 el paso de 2.4.2 a 2.4.4 tomó cuatro rondas de CI. De los 19 parches, 7 chocaron con cambios de OpenCode, y OpenCode trajo rutas y un comando nuevos en archivos que ningún parche tocaba. Los pasos de abajo salen de ahí.
+
+1. **Mira el informe antes de empezar.** `bash script/impacto.sh <VERSION> <nueva>` tarda segundos y no cambia nada. Dice qué parches se adaptan solos, cuáles chocan y en qué archivos, y qué superficie agregó o quitó OpenCode. La revisión de los lunes lo deja en el issue o en las notas del prerelease.
+2. **Pasa la serie como commits.** En una carpeta nueva, fuera del repo o en `upstream/`:
+
+   ```bash
+   bash script/serie.sh importar <VERSION> <carpeta>   # un commit por parche, sobre la versión actual
+   bash script/serie.sh rebasar <nueva> <carpeta>      # git se detiene solo en los conflictos de verdad
+   ```
+
+   Cada conflicto muestra el lado de SOLUCODE, el original y el de OpenCode. Se resuelve, `git add`, `git rebase --continue`. Los commits son locales: la carpeta no puede subir nada a OpenCode.
+3. **Prueba en la carpeta antes de subir.** Con las dependencias instaladas (`bun install --frozen-lockfile`, con el Bun que fija el `package.json` de OpenCode), `bash ../script/probar.sh` corre todo y lista lo que falló. Las pruebas del lector y de la herramienta de comandos solo corren en Linux: se corren en WSL, o las muestra el CI. Un parche ya adaptado también puede fallar aquí, porque OpenCode pudo cambiar el comportamiento y no solo las líneas: en 2.4.4, con `busquedas` ya resuelto, una prueba suya seguía suponiendo el plazo de Code Mode, que OpenCode quitó.
+4. **Los arreglos van al parche que corresponde.** Un commit `fixup! <parche>.patch` por arreglo, y al final `GIT_SEQUENCE_EDITOR=true git rebase -i --autosquash v<nueva>`.
+5. **Exporta y regenera.**
+
+   ```bash
+   bash script/serie.sh exportar <carpeta>                # reescribe parches/ y comprueba la ida y vuelta
+   bash script/inventario.sh <carpeta> > inventario.txt   # la superficie de la versión nueva
+   ```
+
+   Mira cada línea de `git diff inventario.txt`: un comando, una ruta, un flag, una variable o un destino de red nuevo pide decidir si SOLUCODE lo quiere, lo cierra o le da lo mismo. La decisión va en el PR. Sube `VERSION`, deja `REVISION` en 1 y corrige la versión que nombra el comienzo de este README.
+6. **Un push con todo, y el CI completo.** `gh workflow run verificar --ref <rama>` y `gh workflow run compilar --ref <rama>` (compila sin publicar). Si una corrida falla, se lee su log completo y los arreglos suben juntos en el push siguiente, no uno por hallazgo.
+7. **Integra y publica.** PR, merge y el tag `v<nueva>-solucode.1` sobre `main`. Si el tag no corresponde a `VERSION` y `REVISION`, `compilar.yml` falla sin publicar.
+8. **Antes de repartirla, prueba el release publicado.** Con el `solucode.exe` del ZIP, `--standalone` y datos aparte, contra el router real:
+   - `--version` dice `solucode v<nueva>-solucode.1 (Solutoria)`: el actualizador de las versiones instaladas exige ese formato;
+   - `solucode models` lista solo los modelos del router, con la configuración de máquina que escribió el instalador (`archivoOpenCode`, en `apps/router` de conversusgo), sin reescribirla: la actualización automática cambia el ejecutable y no esa configuración;
+   - los tres modelos responden, y uno usa una herramienta;
+   - el `User-Agent` sigue siendo `opencode/<canal>/<versión>/cli`: el router lee de ahí la versión mínima.
+9. **Repártela.** En conversusgo, `versionSolucode` y `sha256Solucode` en `apps/router/actualizacion.go`, con la huella de `SHA256SUMS`. Desde que se despliega, cada terminal abierta la baja sola en diez minutos, y no hay vuelta atrás a la versión anterior de OpenCode: el canal solo acepta versiones mayores.
 
 El exe no está firmado con Authenticode: el de OpenCode lo firma OpenCode, y esta compilación no tiene su certificado.
 
