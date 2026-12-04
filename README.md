@@ -176,7 +176,8 @@ Desde `.17`:
   o un `git rebase` detenidos a la mitad dejarían `node_modules` a medias, una carpeta a medio copiar o un
   `index.lock`.
 - Una búsqueda tampoco se escapa al fondo. Con `background: true` se detiene igual a los 120 segundos, aunque el modelo
-  pida más o no pida plazo.
+  pida más o no pida plazo. Si la persona la pasa al fondo, sola o con todo lo de la sesión, conserva su plazo y se
+  detiene a la misma hora.
 - Para saber si un comando es búsqueda se usa el lector de comandos que OpenCode usa en los permisos,
   `packages/core/src/shell/scan.ts`. Separa los tramos por `|`, `;`, `&&` y salto de línea, y respeta las comillas.
   Cada tramo tiene que ser una búsqueda o un listado de solo lectura:
@@ -188,11 +189,28 @@ Desde `.17`:
   - `cd` y sus pares, que solo cambian de carpeta
 
   Basta un tramo fuera de la lista, como `npm ci`, `git clone`, `Copy-Item`, `Remove-Item`, `python`, `Set-Content` u
-  `Out-File`, para que no sea búsqueda. Lo mismo si escribe a un archivo con `>` o `>>`. Mandar la salida a `$null`,
-  `/dev/null` o `nul`, o juntarla con `2>&1`, no cuenta como escribir. Las opciones que escriben o ejecutan, como
-  `find -delete`, `find -exec`, `fd -x`, `sort -o` o `uniq` con archivo de salida, también la sacan. Si la lectura
-  falla, si el shell es `cmd.exe` o si algo no calza, el comando no es búsqueda y pasa al fondo. `scan.ts` suma un
-  campo con el destino de cada redirección. La lista está en `packages/core/src/shell/search.ts`.
+  `Out-File`, para que no sea búsqueda. Lo mismo si escribe a un archivo con `>` o `>>`. Lo que cuenta como descarte
+  depende del shell. En PowerShell son `$null` y `nul`. En bash y los demás, solo `/dev/null`: ahí `> nul` y
+  `> '$null'` crean un archivo, y en PowerShell también `> '$null'`. Juntar la salida con `2>&1` no cuenta como
+  escribir.
+
+  En PowerShell tampoco es búsqueda un `=` fuera de comillas, como `$_.IsReadOnly = $true` o `$f = Get-Item x`, ni un
+  `[` fuera de comillas, como `[IO.StreamWriter]'y'`. Lo que está dentro de un texto entre comillas o de un comentario
+  no cuenta.
+
+  Las opciones que escriben, ejecutan otro programa o siguen un archivo también la sacan:
+  - `find -delete`, `-exec`, `-ok` y `-fprint`, y `fd -x`
+  - `sort` con `o` en un grupo de opciones cortas, como `-o` o `-uof`, con cualquier abreviación de `--output` o con
+    `--compress-program`, y `sort` de Windows con `/O`. En PowerShell, `sort` sin `.exe` es `Sort-Object` y no escribe.
+  - `uniq` con dos archivos, contando `-` como archivo, como `uniq - salida`
+  - `rg --pre` y `--pre-glob`
+  - `tree -o`, `-R` y `-H`
+  - `tail -f`, `-F` y `--follow`, y `Get-Content -Wait`: siguen un log de fondo y no deben morir a los 120 segundos
+
+  Si la lectura falla, si el shell es `cmd.exe` o si algo no calza, el comando no es búsqueda y pasa al fondo. El
+  nombre del shell se lee sin `.exe`, así que `pwsh.exe` en Linux también es PowerShell. La lista está en
+  `packages/core/src/shell/search.ts`. `scan.ts` guarda el destino de cada redirección solo cuando se le pide con
+  `{ redirects: true }`. Sin la opción, sus resultados son los de OpenCode.
 - La descripción de la herramienta y la del parámetro `timeout` dicen qué pasa al vencer con una búsqueda y con lo
   demás. La del plazo ya no nombra un recorrido amplio del disco: dice que el plazo no hace aceptable una búsqueda
   amplia y pide una carpeta puntual con profundidad limitada. Mientras corre, la búsqueda sigue en el bloque de
@@ -204,8 +222,9 @@ Lo que no cubre:
 
 - Tras un reinicio o traspaso del servicio, una búsqueda cortada puede llegar con el aviso anterior, el de OpenCode,
   que sugiere un plazo mayor.
-- Si la persona pasa una búsqueda al fondo justo cuando vence su plazo, puede morir igual.
 - Si Windows no deja meter el proceso en un job, al detenerlo solo muere el proceso principal.
+- Se clasifica el comando que escribió el modelo. Un plugin con el hook `shell.create.before` puede cambiarlo después,
+  y el comando cambiado no se vuelve a clasificar.
 - Con `experimental.full_codemode` encendido, todo va por Code Mode: un comando que vence pasa al fondo, sea búsqueda o
   no, y el plazo se lee en milisegundos.
 - La regla de `NoClaude` es solo una instrucción: `read`, `glob` y `grep` no la bloquean.
@@ -214,12 +233,15 @@ Lo que no cubre:
 
 Las pruebas del lector están en `packages/core/test/shell-search.test.ts`, que es nueva. Revisa búsquedas de
 PowerShell y de Unix que sí lo son, como `Get-ChildItem C:\ -Recurse | Select-String x`. Revisa comandos que no lo
-son, como `npm ci`, `git clone`, `dir > lista.txt` y `rg foo; rm -rf bar`. También separadores y redirecciones entre
-comillas, y lecturas que fallan. Las del prompt están en `session-system-prompt.test.ts`, `agent.test.ts` y
+son, como `npm ci`, `git clone`, `dir > lista.txt` y `rg foo; rm -rf bar`. Revisa los que pasan por un comando de la
+lista y escriben, ejecutan o siguen un archivo, como `$_.IsReadOnly = $true`, `sort -uof`, `uniq - salida`,
+`rg --pre`, `ls > nul` en bash y `tail -f`. También separadores y redirecciones entre comillas, el nombre del shell
+con `.exe` y lecturas que fallan. Las del prompt están en `session-system-prompt.test.ts`, `agent.test.ts` y
 `plugin/optimize.test.ts`, donde `normal` y `pro` siguen con el prompt por omisión.
 
 En `tool-shell.test.ts` hay pruebas nuevas. Una búsqueda directa se detiene con lo que encontró y el aviso nuevo. Una
-búsqueda con `background: true` se detiene a los 120 segundos, pida lo que pida. En Code Mode la misma búsqueda pasa al
+búsqueda con `background: true` se detiene a los 120 segundos, pida lo que pida. Una búsqueda que la persona pasa al
+fondo, sola o con todo lo de la sesión, se detiene igual a los 120 segundos. En Code Mode la misma búsqueda pasa al
 fondo. `timeout: 30` son 30 segundos. Una búsqueda guarda su plazo para un reinicio. "caps a longer foreground timeout
 at 120 seconds" revisa el tope con un comando que pasa al fondo y con una búsqueda que se detiene. Volvieron a la
 llamada directa las de OpenCode que prueban el paso al fondo: "moves a foreground timeout to the background and
@@ -231,14 +253,21 @@ timeout" y "records which call waits on a daemon command, and keeps no timeout f
 when the session is signaled" volvió a ser la de OpenCode y ya no es frágil: su plazo de 50 ahora son 50 segundos.
 Las nuevas y las que volvieron a la llamada directa fallan sin el cambio.
 
-`script/probar.sh` corre las de la herramienta solo en Linux: en Windows el guion usa bash y esas pruebas arman
-comandos de PowerShell. Corridas desde PowerShell en Windows, de las 384 pruebas de los seis archivos tocados o
-relacionados pasan 359 y se omiten 25. Las de reinicio y traspaso (`shell-restart.test.ts`,
-`session-execution.test.ts`, `shell.test.ts` y `job.test.ts`) pasan 94 y se omite 1. Una revisión independiente leyó
-las dos versiones anteriores. La primera pasaba todo comando al fondo, y sus hallazgos quedaron corregidos: Explore no
-traía la regla, con 60 segundos los builds de 1 a 2 minutos pasaban al fondo, y algunas frases chocaban si la carpeta
-de trabajo estaba dentro del perfil o de OneDrive. La segunda detenía todo comando, también un `npm ci`, un `git clone`
-o un `git rebase`. Ahora solo se detiene una búsqueda.
+`script/probar.sh` corre las de la herramienta y las del lector de OpenCode (`test/shell-scan`) solo en Linux. En
+Windows el guion usa bash, las de la herramienta arman comandos de PowerShell y las del lector comparan contra un bash
+real, y ahí fallan 142 por el entorno. Corridas desde PowerShell en Windows, de las 388 pruebas de los seis archivos
+tocados o relacionados pasan 363 y se omiten 25. Las de reinicio y traspaso (`shell-restart.test.ts`,
+`session-execution.test.ts`, `shell.test.ts` y `job.test.ts`) pasan 94 y se omite 1. Las del lector y los permisos de
+OpenCode (`test/shell-scan`, `shell-parse*` y `permission.test.ts`) dan lo mismo con y sin el parche: de 3.560, pasan
+2.286, se omiten 1.132 y fallan las mismas 142, todas de `shell-scan` por el entorno.
+
+Una revisión independiente leyó las tres versiones anteriores. La primera pasaba todo comando al fondo, y sus
+hallazgos quedaron corregidos: Explore no traía la regla, con 60 segundos los builds de 1 a 2 minutos pasaban al fondo,
+y algunas frases chocaban si la carpeta de trabajo estaba dentro del perfil o de OneDrive. La segunda detenía todo
+comando, también un `npm ci`, un `git clone` o un `git rebase`. La tercera rompía 14 pruebas del lector de OpenCode,
+tomaba por búsqueda comandos que escriben o siguen un archivo, y una búsqueda que la persona pasaba al fondo perdía su
+plazo. Ahora solo se detiene una búsqueda, y el lector queda como en OpenCode salvo que se le pida el destino de las
+redirecciones.
 
 ## Actividad durante la ejecución
 
