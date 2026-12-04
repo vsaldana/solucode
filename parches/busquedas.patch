@@ -175,10 +175,10 @@ index d930faa..55eb448 100644
        continue
 diff --git a/packages/core/src/shell/search.ts b/packages/core/src/shell/search.ts
 new file mode 100644
-index 0000000..27fc8d0
+index 0000000..3ee1cf3
 --- /dev/null
 +++ b/packages/core/src/shell/search.ts
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,110 @@
 +export * as ShellSearch from "./search.js"
 +
 +import { ShellScan } from "./scan.js"
@@ -272,7 +272,8 @@ index 0000000..27fc8d0
 +/** Whether every command in `command`, as `shell` reads it, is a read-only search or listing. */
 +export function is(command: string, shell: string): boolean {
 +  try {
-+    const shellName = ShellSelect.name(shell)
++    // ShellSelect.name keeps the extension outside Windows, so "cmd.exe" would not read as cmd there.
++    const shellName = name(ShellSelect.name(shell))
 +    // cmd.exe quotes and escapes differently from every scanner here.
 +    if (shellName === "cmd") return false
 +    const scanned = ShellSelect.ps(shell)
