@@ -22,10 +22,10 @@ index cd8a530..2c9e142 100644
        : undefined
    const metadata = toolDisplayMetadata(part.state)
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index d9d1cc4..18b0eb6 100644
+index a0c6eaa..47c9ae2 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
-@@ -86,6 +86,7 @@ import { deduplicateVisibleImages } from "../../prompt/attachment"
+@@ -88,6 +88,7 @@ import { deduplicateVisibleImages } from "../../prompt/attachment"
  import { useEpilogue } from "../../context/epilogue"
  import { normalizePath } from "../../util/path"
  import { PermissionPrompt } from "./permission"
@@ -33,7 +33,7 @@ index d9d1cc4..18b0eb6 100644
  import { FormPrompt } from "./form"
  import { DialogExportOptions } from "../../ui/dialog-export-options"
  import { DialogExportResult } from "../../ui/dialog-export-result"
-@@ -306,12 +307,42 @@ export function Session(props: {
+@@ -317,12 +318,42 @@ export function Session(props: {
    const sessionTabs = useSessionTabs()
    const [awayFromBottom, setAwayFromBottom] = createSignal(false)
    const [latestHovered, setLatestHovered] = createSignal(false)
@@ -76,7 +76,7 @@ index d9d1cc4..18b0eb6 100644
      ensureAllRowsPending?.splice(0)
      prependHistory.cancel()
      firstJump()?.()
-@@ -326,6 +357,7 @@ export function Session(props: {
+@@ -337,6 +368,7 @@ export function Session(props: {
        (_, previous) => {
          if (!previous) return
          clearMessageNavigation()
@@ -84,7 +84,7 @@ index d9d1cc4..18b0eb6 100644
          if (scroll && !scroll.isDestroyed) updateAwayFromBottom()
        },
      ),
-@@ -438,6 +470,21 @@ export function Session(props: {
+@@ -450,6 +482,21 @@ export function Session(props: {
    )
    const visibleEnd = createMemo(() => Math.max(hidden(), Math.min(visibleRowsEnd() ?? rows.length, rows.length)))
    const visibleRows = createMemo(() => rows.slice(hidden(), visibleEnd()))
@@ -106,7 +106,7 @@ index d9d1cc4..18b0eb6 100644
    const prependHistory = createHistoryPrepend({
      sessionID: () => route.sessionID,
      more: (id) => data.session.message.more(id),
-@@ -532,7 +579,21 @@ export function Session(props: {
+@@ -549,7 +596,21 @@ export function Session(props: {
    }
    function updateAwayFromBottom() {
      const preserveWindow = revealingOlderRows || revealingNewerRows || !!ensureAllRowsPending || !!firstJump()
@@ -129,7 +129,7 @@ index d9d1cc4..18b0eb6 100644
      if (awayTimer) clearTimeout(awayTimer)
      awayTimer = setTimeout(() => {
        awayTimer = undefined
-@@ -540,7 +601,8 @@ export function Session(props: {
+@@ -557,7 +618,8 @@ export function Session(props: {
        const away = preserveWindow || isAwayFromBottom()
        setAwayFromBottom(away)
        if (!away) {
@@ -139,7 +139,7 @@ index d9d1cc4..18b0eb6 100644
          scroll.stickyScroll = true
        }
        saveScrollAnchor()
-@@ -847,7 +909,16 @@ export function Session(props: {
+@@ -864,7 +926,16 @@ export function Session(props: {
          footerHints={[{ title: "steer", label: "enter", group: "primary" }]}
        />
      ))
@@ -157,7 +157,7 @@ index d9d1cc4..18b0eb6 100644
      scroll.stickyScroll = false
      setNavigationMessage(messageID)
      updateAwayFromBottom()
-@@ -900,6 +971,7 @@ export function Session(props: {
+@@ -1020,6 +1091,7 @@ export function Session(props: {
  
    function toBottom() {
      clearMessageNavigation()
@@ -165,7 +165,7 @@ index d9d1cc4..18b0eb6 100644
      ensureAllRowsPending = undefined
      if (awayTimer) clearTimeout(awayTimer)
      awayTimer = undefined
-@@ -1488,6 +1560,7 @@ export function Session(props: {
+@@ -1622,6 +1694,7 @@ export function Session(props: {
          anchors,
          groupExpanded,
          setGroupExpanded: (id, expanded, anchor) => {
@@ -173,16 +173,16 @@ index d9d1cc4..18b0eb6 100644
            // A group that ends the transcript would open off screen while the reader follows the bottom.
            const last = rows.findLast((row) => row.type !== "assistant-footer" && row.type !== "turn-usage")
            const ending = last?.type === "group" && groupID(last, 0) === id
-@@ -1534,6 +1607,8 @@ export function Session(props: {
+@@ -1685,6 +1758,8 @@ export function Session(props: {
                  ref={(r) => {
                    scroll = r
                    props.scrollRef?.(r)
 +                  readingFloor.attach(r)
 +                  r.content.onSizeChange = () => readingFloor.transcriptResized()
                    scroll.verticalScrollBar.on("change", updateAwayFromBottom)
+                   scroll.content.on("resize", contentResized)
                  }}
-                 viewportOptions={{
-@@ -1599,70 +1674,78 @@ export function Session(props: {
+@@ -1751,82 +1826,90 @@ export function Session(props: {
                  </box>
                </Show>
              </box>
@@ -214,9 +214,9 @@ index d9d1cc4..18b0eb6 100644
 -              <Switch>
 -                <Match when={composerVisible()}>{null}</Match>
 -                <Match when={promptedPermissions().length > 0}>
--                  <Show when={promptedPermissions()[0]?.id} keyed>
+-                  <Show when={promptedPermission()?.id} keyed>
 -                    {(_) => {
--                      const request = promptedPermissions()[0]
+-                      const request = promptedPermission()
 -                      return request ? (
 -                        <PermissionPrompt request={request} directory={session()?.location.directory} />
 -                      ) : null
@@ -239,22 +239,15 @@ index d9d1cc4..18b0eb6 100644
 -                  />
 -                </Match>
 -                <Match when={!disabled()}>
--                  <Prompt
--                    visible={true}
--                    ref={bind}
--                    muted={props.promptMuted}
--                    onSubmit={() => {
--                      if (config.session?.submit_scroll !== "keep") toBottom()
--                    }}
--                    onEmptySubmit={async () => {
--                      const next = queuedPrompts()[0]
--                      if (!next) return false
--                      return mutatePending("steer", next.id)
--                    }}
--                    sessionID={route.sessionID}
--                  />
--                </Match>
--              </Switch>
+-                  <Show when={findOpen()}>
+-                    <FindBar
+-                      query={findQuery()}
+-                      index={findIndex()}
+-                      count={findList().length}
+-                      focus={findFocus()}
+-                      onInput={searchFind}
+-                      onMove={moveFind}
+-                      onClose={closeFind}
 +              >
 +                <Show when={!composer.open && !disabled() && queuedPrompts().length > 0}>
 +                  <QueuedPromptDock prompts={queuedPrompts()} onOpen={openQueuedPrompts} />
@@ -278,9 +271,9 @@ index d9d1cc4..18b0eb6 100644
 +                <Switch>
 +                  <Match when={composerVisible()}>{null}</Match>
 +                  <Match when={promptedPermissions().length > 0}>
-+                    <Show when={promptedPermissions()[0]?.id} keyed>
++                    <Show when={promptedPermission()?.id} keyed>
 +                      {(_) => {
-+                        const request = promptedPermissions()[0]
++                        const request = promptedPermission()
 +                        return request ? (
 +                          <PermissionPrompt request={request} directory={session()?.location.directory} />
 +                        ) : null
@@ -300,11 +293,41 @@ index d9d1cc4..18b0eb6 100644
 +                      directory={session()!.location.directory}
 +                      projectID={session()!.projectID}
 +                      sessionID={route.sessionID}
-+                    />
+                     />
+-                  </Show>
+-                  {/* Hidden rather than unmounted, so the draft, cursor and undo history survive Find. */}
+-                  <Prompt
+-                    visible={!findOpen()}
+-                    ref={bind}
+-                    muted={props.promptMuted}
+-                    onSubmit={() => {
+-                      if (config.session?.submit_scroll !== "keep") toBottom()
+-                    }}
+-                    onEmptySubmit={async () => {
+-                      const next = queuedPrompts()[0]
+-                      if (!next) return false
+-                      return mutatePending("steer", next.id)
+-                    }}
+-                    sessionID={route.sessionID}
+-                  />
+-                </Match>
+-              </Switch>
 +                  </Match>
 +                  <Match when={!disabled()}>
++                    <Show when={findOpen()}>
++                      <FindBar
++                        query={findQuery()}
++                        index={findIndex()}
++                        count={findList().length}
++                        focus={findFocus()}
++                        onInput={searchFind}
++                        onMove={moveFind}
++                        onClose={closeFind}
++                      />
++                    </Show>
++                    {/* Hidden rather than unmounted, so the draft, cursor and undo history survive Find. */}
 +                    <Prompt
-+                      visible={true}
++                      visible={!findOpen()}
 +                      ref={bind}
 +                      muted={props.promptMuted}
 +                      onSubmit={() => {

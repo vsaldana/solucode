@@ -1,5 +1,5 @@
 diff --git a/packages/cli/src/services/solucode-updater.ts b/packages/cli/src/services/solucode-updater.ts
-index e6662d9..f0be4bf 100644
+index e6662d9..0a197e3 100644
 --- a/packages/cli/src/services/solucode-updater.ts
 +++ b/packages/cli/src/services/solucode-updater.ts
 @@ -1,7 +1,7 @@
@@ -32,11 +32,11 @@ index e6662d9..f0be4bf 100644
            const bytes = yield* Effect.tryPromise({
              try: async (signal) => {
                const response = await request(release.url, {
-@@ -186,31 +198,59 @@ export const create = (
+@@ -186,31 +198,63 @@ export const create = (
  
  export const make = create()
  
-+/** El ejecutable nuevo no entró en su lugar y el anterior ya volvió al suyo. */
++/** El ejecutable nuevo no entró en su lugar y el anterior sigue, o ya volvió, en el suyo. */
 +class Refused extends Data.TaggedError("Refused")<{ cause: PlatformError.PlatformError }> {}
 +
 +// Un antivirus abre el ejecutable recién bajado y recién ejecutado sin permitir moverlo, y lo suelta unos segundos
@@ -67,17 +67,23 @@ index e6662d9..f0be4bf 100644
 +  // Cada intento deja todo como estaba si falla, así que la espera entre intentos sí se puede interrumpir.
 +  const attempt = Effect.uninterruptible(
      Effect.gen(function* () {
+-      yield* fs.link(executable, backup)
 +      const backup = path.join(
 +        path.dirname(executable),
 +        `opencode-upgrade-${process.pid}-${randomBytes(4).toString("hex")}.exe`,
 +      )
-       yield* fs.link(executable, backup)
++      // El antivirus también retiene el ejecutable en uso, recién ejecutado. Si no se puede enlazar ni apartar, nada
++      // cambió todavía, y se espera igual que por el nuevo.
++      const linked = yield* fs.link(executable, backup).pipe(Effect.flip, Effect.option)
++      if (Option.isSome(linked)) return yield* Effect.fail(new Refused({ cause: linked.value }))
        const result = yield* fs.rename(candidate, executable).pipe(Effect.option)
        if (Option.isNone(result)) {
          yield* fs.remove(backup)
-         yield* fs.rename(executable, backup)
+-        yield* fs.rename(executable, backup)
 -        const promoted = yield* fs.rename(candidate, executable).pipe(Effect.option)
 -        if (Option.isNone(promoted)) {
++        const aside = yield* fs.rename(executable, backup).pipe(Effect.flip, Effect.option)
++        if (Option.isSome(aside)) return yield* Effect.fail(new Refused({ cause: aside.value }))
 +        const refused = yield* fs.rename(candidate, executable).pipe(Effect.flip, Effect.option)
 +        if (Option.isSome(refused)) {
            yield* fs.rename(backup, executable)
@@ -104,7 +110,7 @@ index e6662d9..f0be4bf 100644
 +  )
  })
 diff --git a/packages/cli/test/solucode-updater.test.ts b/packages/cli/test/solucode-updater.test.ts
-index 6417e24..063df21 100644
+index 7d57c26..aab6f8b 100644
 --- a/packages/cli/test/solucode-updater.test.ts
 +++ b/packages/cli/test/solucode-updater.test.ts
 @@ -3,7 +3,7 @@ import { EffectFlock } from "@opencode/util/effect-flock"
@@ -116,7 +122,7 @@ index 6417e24..063df21 100644
  import { createHash } from "node:crypto"
  import fs from "node:fs/promises"
  import os from "node:os"
-@@ -107,6 +107,10 @@ test.skipIf(process.platform !== "win32")(
+@@ -125,6 +125,10 @@ test.skipIf(process.platform !== "win32")(
      const config = path.join(root, "config")
      await fs.mkdir(path.dirname(executable), { recursive: true })
      await fs.mkdir(config)
@@ -127,7 +133,7 @@ index 6417e24..063df21 100644
      for (const [version, outfile] of [
        ["2.4.2-solucode.2", executable],
        [approved.version, candidate],
-@@ -170,6 +174,8 @@ test.skipIf(process.platform !== "win32")(
+@@ -188,6 +192,8 @@ test.skipIf(process.platform !== "win32")(
              expect(requests).toContain(SolucodeUpdater.manifestURL)
              expect(requests).toContain(approved.url)
              expect(hash(yield* Effect.promise(() => fs.readFile(executable)))).toBe(previous)
@@ -136,7 +142,7 @@ index 6417e24..063df21 100644
              mode = "hold"
              const downloading = yield* Effect.forkScoped(updater.run())
              yield* Effect.promise(() => started.promise)
-@@ -249,6 +255,75 @@ test("restores the old executable when replacement cannot be activated", async (
+@@ -268,6 +274,101 @@ test("restores the old executable when replacement cannot be activated", async (
    }
  })
  
@@ -179,9 +185,34 @@ index 6417e24..063df21 100644
 +      expect(await fs.readdir(root)).toEqual(["solucode.exe"])
 +    } finally {
 +      await scanner.exited
-+      await fs.rm(root, { recursive: true, force: true })
++      await removeTree(root)
 +    }
 +  },
++  slow,
++)
++
++// On 04-12-2026 the CI's antivirus held the running .2 release it had just started, and the promotion failed at once.
++test.skipIf(process.platform !== "win32")(
++  "waits while another program briefly holds the running executable and then activates the new one",
++  async () => {
++    const root = await fs.mkdtemp(path.join(os.tmpdir(), "solucode-held-running-"))
++    const executable = path.join(root, "solucode.exe")
++    const candidate = path.join(root, "candidate.exe")
++    await fs.writeFile(executable, "original")
++    await fs.writeFile(candidate, "updated")
++    const scanner = await hold(executable, 1_500)
++    try {
++      // The hold is real: while it lasts Windows refuses to move the running executable aside.
++      await expect(fs.rename(executable, path.join(root, "probe.exe"))).rejects.toMatchObject({ code: "EBUSY" })
++      await Effect.runPromise(SolucodeUpdater.replace(candidate, executable).pipe(Effect.provide(NodeFileSystem.layer)))
++      expect(await fs.readFile(executable, "utf8")).toBe("updated")
++      expect(await fs.readdir(root)).toEqual(["solucode.exe"])
++    } finally {
++      await scanner.exited
++      await removeTree(root)
++    }
++  },
++  slow,
 +)
 +
 +test.skipIf(process.platform !== "win32")(
@@ -204,9 +235,10 @@ index 6417e24..063df21 100644
 +    } finally {
 +      scanner.kill()
 +      await scanner.exited
-+      await fs.rm(root, { recursive: true, force: true })
++      await removeTree(root)
 +    }
 +  },
++  slow,
 +)
 +
  test.skipIf(process.platform !== "win32")(

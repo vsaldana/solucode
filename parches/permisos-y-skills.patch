@@ -95,10 +95,10 @@ index 62fa077..51fc691 100644
        expect(Permission.evaluate("read", ".env", explore?.permissions ?? []).effect).toBe("ask")
        expect(Permission.evaluate("read", ".env.local", explore?.permissions ?? []).effect).toBe("ask")
 diff --git a/packages/core/test/config/config.test.ts b/packages/core/test/config/config.test.ts
-index 7d17b21..92815d0 100644
+index 4ffea39..da1f2cb 100644
 --- a/packages/core/test/config/config.test.ts
 +++ b/packages/core/test/config/config.test.ts
-@@ -685,7 +685,10 @@ describe("Config", () => {
+@@ -700,7 +700,10 @@ describe("Config", () => {
                const config = yield* Config.Service
                expect(Config.latest(yield* config.entries(), "shell")).toBe("global")
                const watcher = yield* Watcher.Test
@@ -232,10 +232,10 @@ index 4e32c77..3026811 100644
              { action: "read", resource: "*.env.*", effect: "ask" },
              { action: "read", resource: "*.env.example", effect: "allow" },
 diff --git a/packages/server/src/routes.ts b/packages/server/src/routes.ts
-index 797399e..d0156af 100644
+index 2b1d077..01632fa 100644
 --- a/packages/server/src/routes.ts
 +++ b/packages/server/src/routes.ts
-@@ -187,7 +187,8 @@ function makeRoutes(
+@@ -203,7 +203,8 @@ function makeRoutes(
      ),
      InstructionDiscovery.node.replace(
        InstructionDiscovery.configured({
@@ -246,7 +246,7 @@ index 797399e..d0156af 100644
        }),
      ),
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index 94869ea..1e1eb0f 100644
+index ac2e193..66f093d 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
 @@ -158,6 +158,7 @@ const appBindingCommands = [
@@ -257,7 +257,7 @@ index 94869ea..1e1eb0f 100644
    "agent.cycle",
    "agent.cycle.reverse",
    "variant.cycle",
-@@ -972,6 +973,21 @@ function App() {
+@@ -973,6 +974,21 @@ function App() {
            dialog.replace(() => <DialogAgent />)
          },
        },
@@ -301,10 +301,10 @@ index b88bfdf..12be231 100644
      title: "Mode",
      category: "Tabs",
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
-index e14a81e..f1683ce 100644
+index 389d648..296d166 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
-@@ -1342,6 +1342,7 @@ export function Prompt(props: PromptProps) {
+@@ -1361,6 +1361,7 @@ export function Prompt(props: PromptProps) {
        })
        if (newSessionID !== undefined) created.request.catch(() => args.restoreNewSessionID(newSessionID))
        sessionID = created.id
@@ -312,7 +312,7 @@ index e14a81e..f1683ce 100644
        session = data.session.get(created.id)
        newSession = {
          gate: created.request.then(async (info) => {
-@@ -1974,7 +1975,7 @@ export function Prompt(props: PromptProps) {
+@@ -1993,7 +1994,7 @@ export function Prompt(props: PromptProps) {
                <PromptMetadataRow
                  mode={store.mode}
                  agent={agentLabel()}
@@ -346,10 +346,10 @@ index 34bb640..7a7a479 100644
      ...(input.provider ? [input.provider] : []),
      ...(input.variant ? ["·", input.variant] : []),
 diff --git a/packages/tui/src/context/local.tsx b/packages/tui/src/context/local.tsx
-index 196867c..e7d6a74 100644
+index 4b637ac..cc66d41 100644
 --- a/packages/tui/src/context/local.tsx
 +++ b/packages/tui/src/context/local.tsx
-@@ -712,11 +712,28 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
+@@ -714,11 +714,28 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
  
      const session = createSession()
  
@@ -423,38 +423,38 @@ index 6d7462c..e6bc500 100644
      }
    },
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index 0cac704..d9d1cc4 100644
+index 0e6cc69..a0c6eaa 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
-@@ -208,7 +208,9 @@ export function Session(props: {
-       (sessionID) => data.session.permission.list(sessionID) ?? [],
+@@ -213,7 +213,9 @@ export function Session(props: {
      )
    })
--  const promptedPermissions = createMemo(() => (local.permission.mode === "autoaccept" ? [] : permissions()))
-+  const promptedPermissions = createMemo(() =>
-+    local.permission.mode(route.sessionID) === "autoaccept" ? [] : permissions(),
-+  )
-   const forms = createMemo(() => {
-     const global = data.session.form.list("global", location()) ?? []
-     if (session()?.parentID) return global
-@@ -269,7 +271,7 @@ export function Session(props: {
+   const promptedPermissions = createMemo(() =>
+-    local.permission.mode === "autoaccept" ? permissions().filter((request) => request.metadata?.required === true) : permissions(),
++    local.permission.mode(route.sessionID) === "autoaccept"
++      ? permissions().filter((request) => request.metadata?.required === true)
++      : permissions(),
+   )
+   // The shown request stays until it is answered, so a newer one can't take its place under the cursor.
+   const promptedPermission = createMemo((previous?: PermissionRequest) => {
+@@ -280,7 +282,7 @@ export function Session(props: {
    const client = useClient()
    const autoApproved = new Set<string>()
    createEffect(() => {
 -    if (local.permission.mode !== "autoaccept") return
 +    if (local.permission.mode(route.sessionID) !== "autoaccept") return
      permissions().forEach((request) => {
-       if (autoApproved.has(request.id)) return
+       if (request.metadata?.required === true || autoApproved.has(request.id)) return
        autoApproved.add(request.id)
-@@ -2807,7 +2809,7 @@ function useToolPermission(part: () => SessionMessageAssistantTool | undefined)
-   const data = useData()
-   const local = useLocal()
+@@ -2984,7 +2986,7 @@ function useToolPermission(part: () => SessionMessageAssistantTool | undefined)
    return createMemo(() => {
--    if (local.permission.mode === "autoaccept") return false
-+    if (local.permission.mode(ctx.sessionID) === "autoaccept") return false
-     const request = data.session.permission.list(ctx.sessionID)?.[0]
+     const request = data.session.permission
+       .list(ctx.sessionID)
+-      ?.find((item) => local.permission.mode !== "autoaccept" || item.metadata?.required === true)
++      ?.find((item) => local.permission.mode(ctx.sessionID) !== "autoaccept" || item.metadata?.required === true)
      return request?.source?.type === "tool" && request.source.id === part()?.id
    })
+ }
 diff --git a/packages/tui/test/solucode-yolo.test.tsx b/packages/tui/test/solucode-yolo.test.tsx
 new file mode 100644
 index 0000000..250ea0f
