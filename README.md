@@ -4,7 +4,7 @@ SOLUCODE es OpenCode (licencia MIT, [anomalyco/opencode](https://github.com/anom
 
 Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y las variables `OPENCODE_*`. Los cambios están en `parches/`:
 
-- con Modelo Liviano, el razonamiento sin firma vuelve al modelo, la herramienta de comandos habla PowerShell, una búsqueda vacía dice que no hubo coincidencias y el entorno nombra los programas instalados. Las instrucciones van en dos partes, la de la persona y la del proyecto, para que la caché sirva en otro proyecto (secciones Modelo Liviano y Caché por orden).
+- con Modelo Liviano, el razonamiento sin firma vuelve al modelo, la herramienta de comandos habla PowerShell, una búsqueda o un listado que no muestra nada dice qué significa y el entorno nombra los programas instalados. Las instrucciones van en dos partes, la de la persona y la del proyecto, para que la caché sirva en otro proyecto (secciones Modelo Liviano y Caché por orden).
 - el logo lleva un sigma blanco sobre un círculo turquesa antes de SOLUCODE, con «basado en OpenCode» debajo; se adapta al ancho de la terminal y también aparece al cerrar;
 - el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.11 (basado en OpenCode 2.4.2)`;
 - el título de la ventana dice SOLUCODE;
@@ -148,9 +148,10 @@ aprobó traer cinco de sus prácticas. Desde `.18`:
 - **El razonamiento vuelve sin firma.** OpenRouter entrega el razonamiento de Flash con la firma vacía, y OpenCode lo
   descartaba en el turno siguiente. En una prueba real, el modelo pensó un número antes de usar una herramienta. Con el
   razonamiento devuelto lo recordó. Sin él, inventó otro. La configuración ya aceptaba
-  `"compatibility": { "requireSignature": false }`, pero el esquema lo borraba al leerla. Ahora llega hasta el pedido,
-  en un modelo o en un proveedor. La configuración del PC de Víctor ya lo trae para `liviano`. Sin el ajuste, nada
-  cambia. Va en `packages/schema/src/model-compatibility.ts`.
+  `"compatibility": { "requireSignature": false }`, pero el esquema lo borraba al leerla. Ahora llega hasta el pedido.
+  Va solo en el modelo `liviano`, nunca en el proveedor `router`. Puesto en el proveedor, Modelo Normal recibiría un
+  razonamiento sin firma después de cambiar desde Liviano, y Anthropic lo rechaza. La configuración del PC de Víctor ya
+  lo trae en `liviano`. Sin el ajuste, nada cambia. Va en `packages/schema/src/model-compatibility.ts`.
 - **Comandos para Windows.** Cuando el shell es PowerShell, la descripción de la herramienta da lo que cambia respecto
   de bash: `$null` en vez de `/dev/null`, `$env:NOMBRE`, y `Select-Object -First` o `-Last` en vez de head y tail. Pide
   leer archivos con la herramienta de lectura y no con `Get-Content`, `cat` o `type`. Pide buscar con glob y grep y no
@@ -158,19 +159,23 @@ aprobó traer cinco de sus prácticas. Desde `.18`:
   que `&&` y `||` no existen y qué usar en su lugar. Un comando que los usa fuera de comillas se rechaza antes de pedir
   permiso y antes de correr. El mensaje da la alternativa: `;` para seguir pase lo que pase, o `if ($?) { ... }` para
   seguir solo si el anterior funcionó. PowerShell 7 los acepta, y ahí no se rechaza nada. La revisión salta comillas,
-  here-strings, comentarios, el acento grave y lo que sigue a `--%`. Va en `packages/core/src/shell/windows-powershell.ts`
-  y en dos tramos de `packages/core/src/tool/plugin/shell.ts`: una línea en la descripción y el rechazo al comienzo de
-  `execute`.
-- **Sin coincidencias.** Cuando una búsqueda o una prueba de archivo termina sin mostrar nada, con código 0 o 1, el
-  resultado ya no dice solo "(no output)". Agrega que eso significa que no hubo coincidencias y que no repita la misma
-  búsqueda. Cuenta como búsqueda una línea en que cada comando es una búsqueda (`Select-String`, `findstr`,
-  `Get-ChildItem`, `Test-Path`, `where`, `rg`, `grep`, `find` y otros) o un filtro como `Select-Object`, y que no
-  escribe a un archivo. Reasonix lo agregó por una sesión que repitió la misma búsqueda seis veces. Va en
-  `packages/core/src/shell/result.ts`.
+  también las tipográficas, here-strings, comentarios y el acento grave. Un `#` después de una comilla que cierra abre
+  un comentario, como en PowerShell. Un `--%` no los esconde: Windows PowerShell 5.1 rechaza `cmd /c --% a && b`
+  igual, y SOLUCODE también. Va en `packages/core/src/shell/windows-powershell.ts` y en dos tramos de
+  `packages/core/src/tool/plugin/shell.ts`: una línea en la descripción y el rechazo al comienzo de `execute`.
+- **Sin coincidencias.** Cuando un comando que solo lee termina sin mostrar nada, con código 0 o 1, el resultado ya no
+  dice solo "(no output)". Agrega que en una búsqueda o una prueba de archivo eso significa que no hubo coincidencias,
+  que en un listado significa que la carpeta está vacía y que repetirlo da lo mismo. Que la línea solo lee lo decide el
+  clasificador de Búsquedas acotadas (`ShellSearch`), y además algún comando tiene que buscar, probar o listar:
+  `Select-String`, `findstr`, `Get-ChildItem`, `Test-Path`, `rg`, `grep`, `find`, `ls` y otros. En PowerShell, `where`
+  es `Where-Object`, un filtro, y no cuenta. `where.exe` sí. Un `find` con `-delete`, `-exec`, `-ok` o `-fprint` no es
+  búsqueda. Leer un archivo vacío tampoco. Reasonix lo agregó por una sesión que repitió la misma búsqueda seis veces.
+  Va en `packages/core/src/shell/result.ts`.
 - **Programas instalados.** El bloque de entorno dice cuáles de git, rg, python, node, npm, bun, gh, docker, go y
-  dotnet están en el PATH, y pide no intentar los que faltan. Los busca sin ejecutarlos, en ese orden y una vez por
-  proceso, para que el texto no cambie entre pedidos. La búsqueda parte al abrir la carpeta y el arranque no la espera.
-  Si tarda más de 2 segundos, el bloque no nombra programas. Va en `packages/core/src/instructions/builtins.ts`.
+  dotnet están en el PATH. Los busca sin ejecutarlos, en ese orden y una vez por proceso, para que el texto no cambie
+  entre pedidos. La búsqueda parte al abrir la carpeta y el arranque no la espera. Solo nombra los que encuentra:
+  busca en el PATH del servicio, que puede no tener un programa que la terminal sí tiene. Va en
+  `packages/core/src/instructions/builtins.ts`.
 - **Sugerencias completas.** Con Liviano, las sugerencias del próximo mensaje salían cortadas a mitad de frase, como
   "¿Puedes sincronizar el reloj del servidor". Pedían 128 tokens y Flash los gastaba razonando. Ahora piden 1.024.
   Contra el router real, la sugerencia sale completa en 2 segundos y usa 149 tokens. Opus en esfuerzo bajo usa 52 con
@@ -179,17 +184,22 @@ aprobó traer cinco de sus prácticas. Desde `.18`:
 
 Lo que no cubre:
 
-- El rechazo de `&&` mira el shell que elige la herramienta. Un entorno remoto con su propio shell no se revisa.
-- La lista de búsquedas no conoce `git grep` ni un comando dentro de `cmd /c`. Ahí sigue saliendo "(no output)".
-- Un python que solo abre la Microsoft Store cuenta como no instalado. Uno instalado desde la Store también, porque
+- El rechazo de `&&` mira el shell que elige la herramienta. Con una máquina pareada (`machines`), el comando corre
+  allá con `sh`, pero el rechazo aplica igual. Ahí también hay que usar `;`.
+- "Sin coincidencias" no reconoce `git grep` ni un comando dentro de `cmd /c`. Ahí sigue saliendo "(no output)".
+- Si buscar los programas tarda más de 2 segundos, la línea falta hasta reiniciar SOLUCODE. Un programa instalado con
+  SOLUCODE abierto tampoco aparece hasta reiniciarlo.
+- Un python que solo abre la Microsoft Store no cuenta como instalado. Uno instalado desde la Store tampoco, porque
   aparece solo como alias.
-- Un programa instalado con SOLUCODE abierto no aparece en el bloque hasta abrirlo de nuevo.
+- Las sesiones abiertas antes de `.18` reciben una vez el bloque de entorno de nuevo, como actualización de
+  instrucciones, porque ahora nombra los programas.
 
 Las pruebas que no arman comandos de PowerShell están en `packages/core/test/solucode-liviano.test.ts` (rechazo,
 descripción, sin coincidencias y programas), `test/config/provider.test.ts` (de la configuración al pedido de
 Anthropic, sin red), `test/generate.test.ts` (el tope y la sugerencia cortada) y `test/instructions/builtins.test.ts`
-(el bloque de entorno). `test/tool-shell.test.ts` suma una que solo corre en Windows con `powershell.exe`: lee la
-descripción, rechaza `&&` sin pedir permiso y deja pasar `'a && b'`. Todas fallan sin el cambio. La de OpenCode
+(el bloque de entorno). Los casos de comillas tipográficas, `'a'#b` y `--%` se comprobaron antes contra Windows
+PowerShell 5.1. `test/tool-shell.test.ts` suma una que solo corre en Windows con `powershell.exe`: lee la descripción,
+rechaza `&&` sin pedir permiso y deja pasar `'a && b'`. Todas fallan sin el cambio. La de OpenCode
 `permissions compound commands separately` usa `;` en Windows, porque con `&&` el comando ahora se rechaza antes de
 pedir permiso.
 
@@ -216,8 +226,11 @@ otro proyecto se reescribía el bloque entero. Desde `.18`:
 - Un archivo o una skill es del proyecto si está dentro de la carpeta del proyecto o de la de trabajo. Lo demás es de
   la persona, también un `AGENTS.md` en una carpeta sobre el proyecto.
 - Un pedido a Anthropic queda con cuatro puntos de caché: el prompt base, que guarda también las herramientas, la parte
-  de la persona, la del proyecto y el final de la conversación. El de la persona antes iba en la última herramienta, que
-  no sumaba nada porque el prompt base viene justo después. El final de la conversación conserva el suyo.
+  de la persona, la del proyecto y el final de la conversación. Los puntos siguen a las partes que traen
+  instrucciones, estén donde estén. Build y General terminan el prompt del sistema con un aviso sobre worktrees
+  (`packages/core/src/tool/plugin/opencode.ts`), y ese aviso queda sin punto. El de la persona antes iba en la última
+  herramienta, que no sumaba nada porque el prompt base viene justo después. El final de la conversación conserva el
+  suyo.
 - DeepSeek y OpenRouter cachean por prefijo, sin puntos. A ellos les sirve el orden.
 - Los cambios a mitad de sesión siguen llegando igual, como actualización de instrucciones. El texto inicial es el
   mismo en cada pedido de la sesión, y la parte de la persona es la misma en cualquier carpeta.
@@ -229,10 +242,10 @@ que faltaba era partir el bloque y ordenarlo.
 
 Lo que no cubre:
 
-- El punto de la persona se pone cuando el prompt del sistema tiene cuatro partes o más (base, identidad del modelo,
-  persona y proyecto) y nadie puso puntos a mano. Si no, los puntos quedan como en OpenCode.
-- Un plugin que agrega una parte al final del prompt del sistema corre los puntos, y la parte de la persona queda sin el
-  suyo.
+- Los puntos se ponen así cuando dos partes o más traen instrucciones (`metadata.experimental.instructions`) y nadie
+  puso puntos a mano. Si no, quedan como en OpenCode.
+- En un worktree dentro de `.claude/worktrees/`, el `CLAUDE.md` del repo principal queda en la parte de la persona,
+  porque está fuera de la carpeta del worktree. Eso solo afecta la caché.
 - Una sesión abierta antes de `.18` que tiene skills del repo recibe una vez la lista de skills de nuevo, como
   actualización, porque cada skill guarda ahora si es del proyecto.
 - El catálogo de Code Mode, cuando existe, va al comienzo de la parte del proyecto.
@@ -241,9 +254,9 @@ Lo que no cubre:
   cambia.
 
 Las pruebas están en `packages/core/test/solucode-cache.test.ts` (el orden de las partes, la parte de la persona igual
-en otra carpeta y los cuatro puntos en un pedido de Anthropic) y `packages/ai/test/cache-policy.test.ts` (los puntos
-con cuatro partes). Fallan sin el cambio. Dos pruebas de OpenCode en `test/session-runner.test.ts` ahora esperan la
-fecha y el entorno antes de las skills.
+en otra carpeta y los cuatro puntos en un pedido de Anthropic con el aviso real de worktrees al final) y
+`packages/ai/test/cache-policy.test.ts` (los puntos según las partes con instrucciones). Fallan sin el cambio. Dos
+pruebas de OpenCode en `test/session-runner.test.ts` ahora esperan la fecha y el entorno antes de las skills.
 
 ## Búsquedas acotadas
 

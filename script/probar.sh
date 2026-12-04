@@ -18,6 +18,7 @@ fi
 (cd packages/tui && bun test --timeout 30000 --only-failures)
 (cd packages/protocol && bun test test/experimental-identifiers.test.ts)
 (cd packages/cli && bun test --timeout 30000 test/solucode-updater.test.ts test/solucode-service.test.ts test/retained-image.test.ts test/server-connection.test.ts test/solucode-web.test.ts)
-for paquete in core server protocol client tui cli; do
+# ai y schema los tocan liviano.patch y cache.patch.
+for paquete in ai schema core server protocol client tui cli; do
   (cd "packages/$paquete" && bun run typecheck:tsc)
 done
