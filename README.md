@@ -4,7 +4,7 @@ SOLUCODE es OpenCode (licencia MIT, [anomalyco/opencode](https://github.com/anom
 
 Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y las variables `OPENCODE_*`. Los cambios están en `parches/`:
 
-- con Modelo Liviano, el razonamiento sin firma vuelve al modelo, la herramienta de comandos habla PowerShell, una búsqueda vacía dice que no hubo coincidencias y el entorno nombra los programas instalados. Las instrucciones van en dos partes, la de la persona y la del proyecto, para que la caché sirva en otro proyecto (secciones Modelo Liviano y Caché por orden).
+- con Modelo Liviano, el razonamiento sin firma vuelve al modelo, la herramienta de comandos habla PowerShell, una búsqueda o un listado que no muestra nada dice qué significa y el entorno nombra los programas instalados. Las instrucciones van en dos partes, la de la persona y la del proyecto, para que la caché sirva en otro proyecto (secciones Modelo Liviano y Caché por orden).
 - el logo lleva un sigma blanco sobre un círculo turquesa antes de SOLUCODE, con «basado en OpenCode» debajo; se adapta al ancho de la terminal y también aparece al cerrar;
 - el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.11 (basado en OpenCode 2.4.2)`;
 - el título de la ventana dice SOLUCODE;
@@ -149,9 +149,10 @@ aprobó traer cinco de sus prácticas. Desde `.18`:
 - **El razonamiento vuelve sin firma.** OpenRouter entrega el razonamiento de Flash con la firma vacía, y OpenCode lo
   descartaba en el turno siguiente. En una prueba real, el modelo pensó un número antes de usar una herramienta. Con el
   razonamiento devuelto lo recordó. Sin él, inventó otro. La configuración ya aceptaba
-  `"compatibility": { "requireSignature": false }`, pero el esquema lo borraba al leerla. Ahora llega hasta el pedido,
-  en un modelo o en un proveedor. La configuración del PC de Víctor ya lo trae para `liviano`. Sin el ajuste, nada
-  cambia. Va en `packages/schema/src/model-compatibility.ts`.
+  `"compatibility": { "requireSignature": false }`, pero el esquema lo borraba al leerla. Ahora llega hasta el pedido.
+  Va solo en el modelo `liviano`, nunca en el proveedor `router`. Puesto en el proveedor, Modelo Normal recibiría un
+  razonamiento sin firma después de cambiar desde Liviano, y Anthropic lo rechaza. La configuración del PC de Víctor ya
+  lo trae en `liviano`. Sin el ajuste, nada cambia. Va en `packages/schema/src/model-compatibility.ts`.
 - **Comandos para Windows.** Cuando el shell es PowerShell, la descripción de la herramienta da lo que cambia respecto
   de bash: `$null` en vez de `/dev/null`, `$env:NOMBRE`, y `Select-Object -First` o `-Last` en vez de head y tail. Pide
   leer archivos con la herramienta de lectura y no con `Get-Content`, `cat` o `type`. Pide buscar con glob y grep y no
@@ -159,19 +160,23 @@ aprobó traer cinco de sus prácticas. Desde `.18`:
   que `&&` y `||` no existen y qué usar en su lugar. Un comando que los usa fuera de comillas se rechaza antes de pedir
   permiso y antes de correr. El mensaje da la alternativa: `;` para seguir pase lo que pase, o `if ($?) { ... }` para
   seguir solo si el anterior funcionó. PowerShell 7 los acepta, y ahí no se rechaza nada. La revisión salta comillas,
-  here-strings, comentarios, el acento grave y lo que sigue a `--%`. Va en `packages/core/src/shell/windows-powershell.ts`
-  y en dos tramos de `packages/core/src/tool/plugin/shell.ts`: una línea en la descripción y el rechazo al comienzo de
-  `execute`.
-- **Sin coincidencias.** Cuando una búsqueda o una prueba de archivo termina sin mostrar nada, con código 0 o 1, el
-  resultado ya no dice solo "(no output)". Agrega que eso significa que no hubo coincidencias y que no repita la misma
-  búsqueda. Cuenta como búsqueda una línea en que cada comando es una búsqueda (`Select-String`, `findstr`,
-  `Get-ChildItem`, `Test-Path`, `where`, `rg`, `grep`, `find` y otros) o un filtro como `Select-Object`, y que no
-  escribe a un archivo. Reasonix lo agregó por una sesión que repitió la misma búsqueda seis veces. Va en
-  `packages/core/src/shell/result.ts`.
+  también las tipográficas, here-strings, comentarios y el acento grave. Un `#` después de una comilla que cierra abre
+  un comentario, como en PowerShell. Un `--%` no los esconde: Windows PowerShell 5.1 rechaza `cmd /c --% a && b`
+  igual, y SOLUCODE también. Va en `packages/core/src/shell/windows-powershell.ts` y en dos tramos de
+  `packages/core/src/tool/plugin/shell.ts`: una línea en la descripción y el rechazo al comienzo de `execute`.
+- **Sin coincidencias.** Cuando un comando que solo lee termina sin mostrar nada, con código 0 o 1, el resultado ya no
+  dice solo "(no output)". Agrega que en una búsqueda o una prueba de archivo eso significa que no hubo coincidencias,
+  que en un listado significa que la carpeta está vacía y que repetirlo da lo mismo. Que la línea solo lee lo decide el
+  clasificador de Búsquedas acotadas (`ShellSearch`), y además algún comando tiene que buscar, probar o listar:
+  `Select-String`, `findstr`, `Get-ChildItem`, `Test-Path`, `rg`, `grep`, `find`, `ls` y otros. En PowerShell, `where`
+  es `Where-Object`, un filtro, y no cuenta. `where.exe` sí. Un `find` con `-delete`, `-exec`, `-ok` o `-fprint` no es
+  búsqueda. Leer un archivo vacío tampoco. Reasonix lo agregó por una sesión que repitió la misma búsqueda seis veces.
+  Va en `packages/core/src/shell/result.ts`.
 - **Programas instalados.** El bloque de entorno dice cuáles de git, rg, python, node, npm, bun, gh, docker, go y
-  dotnet están en el PATH, y pide no intentar los que faltan. Los busca sin ejecutarlos, en ese orden y una vez por
-  proceso, para que el texto no cambie entre pedidos. La búsqueda parte al abrir la carpeta y el arranque no la espera.
-  Si tarda más de 2 segundos, el bloque no nombra programas. Va en `packages/core/src/instructions/builtins.ts`.
+  dotnet están en el PATH. Los busca sin ejecutarlos, en ese orden y una vez por proceso, para que el texto no cambie
+  entre pedidos. La búsqueda parte al abrir la carpeta y el arranque no la espera. Solo nombra los que encuentra:
+  busca en el PATH del servicio, que puede no tener un programa que la terminal sí tiene. Va en
+  `packages/core/src/instructions/builtins.ts`.
 - **Sugerencias completas.** Con Liviano, las sugerencias del próximo mensaje salían cortadas a mitad de frase, como
   "¿Puedes sincronizar el reloj del servidor". Pedían 128 tokens y Flash los gastaba razonando. Ahora piden 1.024.
   Contra el router real, la sugerencia sale completa en 2 segundos y usa 149 tokens. Opus en esfuerzo bajo usa 52 con
@@ -180,17 +185,22 @@ aprobó traer cinco de sus prácticas. Desde `.18`:
 
 Lo que no cubre:
 
-- El rechazo de `&&` mira el shell que elige la herramienta. Un entorno remoto con su propio shell no se revisa.
-- La lista de búsquedas no conoce `git grep` ni un comando dentro de `cmd /c`. Ahí sigue saliendo "(no output)".
-- Un python que solo abre la Microsoft Store cuenta como no instalado. Uno instalado desde la Store también, porque
+- El rechazo de `&&` mira el shell que elige la herramienta. Con una máquina pareada (`machines`), el comando corre
+  allá con `sh`, pero el rechazo aplica igual. Ahí también hay que usar `;`.
+- "Sin coincidencias" no reconoce `git grep` ni un comando dentro de `cmd /c`. Ahí sigue saliendo "(no output)".
+- Si buscar los programas tarda más de 2 segundos, la línea falta hasta reiniciar SOLUCODE. Un programa instalado con
+  SOLUCODE abierto tampoco aparece hasta reiniciarlo.
+- Un python que solo abre la Microsoft Store no cuenta como instalado. Uno instalado desde la Store tampoco, porque
   aparece solo como alias.
-- Un programa instalado con SOLUCODE abierto no aparece en el bloque hasta abrirlo de nuevo.
+- Las sesiones abiertas antes de `.18` reciben una vez el bloque de entorno de nuevo, como actualización de
+  instrucciones, porque ahora nombra los programas.
 
 Las pruebas que no arman comandos de PowerShell están en `packages/core/test/solucode-liviano.test.ts` (rechazo,
 descripción, sin coincidencias y programas), `test/config/provider.test.ts` (de la configuración al pedido de
 Anthropic, sin red), `test/generate.test.ts` (el tope y la sugerencia cortada) y `test/instructions/builtins.test.ts`
-(el bloque de entorno). `test/tool-shell.test.ts` suma una que solo corre en Windows con `powershell.exe`: lee la
-descripción, rechaza `&&` sin pedir permiso y deja pasar `'a && b'`. Todas fallan sin el cambio. La de OpenCode
+(el bloque de entorno). Los casos de comillas tipográficas, `'a'#b` y `--%` se comprobaron antes contra Windows
+PowerShell 5.1. `test/tool-shell.test.ts` suma una que solo corre en Windows con `powershell.exe`: lee la descripción,
+rechaza `&&` sin pedir permiso y deja pasar `'a && b'`. Todas fallan sin el cambio. La de OpenCode
 `permissions compound commands separately` usa `;` en Windows, porque con `&&` el comando ahora se rechaza antes de
 pedir permiso.
 
@@ -217,8 +227,11 @@ otro proyecto se reescribía el bloque entero. Desde `.18`:
 - Un archivo o una skill es del proyecto si está dentro de la carpeta del proyecto o de la de trabajo. Lo demás es de
   la persona, también un `AGENTS.md` en una carpeta sobre el proyecto.
 - Un pedido a Anthropic queda con cuatro puntos de caché: el prompt base, que guarda también las herramientas, la parte
-  de la persona, la del proyecto y el final de la conversación. El de la persona antes iba en la última herramienta, que
-  no sumaba nada porque el prompt base viene justo después. El final de la conversación conserva el suyo.
+  de la persona, la del proyecto y el final de la conversación. Los puntos siguen a las partes que traen
+  instrucciones, estén donde estén. Build y General terminan el prompt del sistema con un aviso sobre worktrees
+  (`packages/core/src/tool/plugin/opencode.ts`), y ese aviso queda sin punto. El de la persona antes iba en la última
+  herramienta, que no sumaba nada porque el prompt base viene justo después. El final de la conversación conserva el
+  suyo.
 - DeepSeek y OpenRouter cachean por prefijo, sin puntos. A ellos les sirve el orden.
 - Los cambios a mitad de sesión siguen llegando igual, como actualización de instrucciones. El texto inicial es el
   mismo en cada pedido de la sesión, y la parte de la persona es la misma en cualquier carpeta.
@@ -230,10 +243,10 @@ que faltaba era partir el bloque y ordenarlo.
 
 Lo que no cubre:
 
-- El punto de la persona se pone cuando el prompt del sistema tiene cuatro partes o más (base, identidad del modelo,
-  persona y proyecto) y nadie puso puntos a mano. Si no, los puntos quedan como en OpenCode.
-- Un plugin que agrega una parte al final del prompt del sistema corre los puntos, y la parte de la persona queda sin el
-  suyo.
+- Los puntos se ponen así cuando dos partes o más traen instrucciones (`metadata.experimental.instructions`) y nadie
+  puso puntos a mano. Si no, quedan como en OpenCode.
+- En un worktree dentro de `.claude/worktrees/`, el `CLAUDE.md` del repo principal queda en la parte de la persona,
+  porque está fuera de la carpeta del worktree. Eso solo afecta la caché.
 - Una sesión abierta antes de `.18` que tiene skills del repo recibe una vez la lista de skills de nuevo, como
   actualización, porque cada skill guarda ahora si es del proyecto.
 - El catálogo de Code Mode, cuando existe, va al comienzo de la parte del proyecto.
@@ -242,9 +255,9 @@ Lo que no cubre:
   cambia.
 
 Las pruebas están en `packages/core/test/solucode-cache.test.ts` (el orden de las partes, la parte de la persona igual
-en otra carpeta y los cuatro puntos en un pedido de Anthropic) y `packages/ai/test/cache-policy.test.ts` (los puntos
-con cuatro partes). Fallan sin el cambio. Dos pruebas de OpenCode en `test/session-runner.test.ts` ahora esperan la
-fecha y el entorno antes de las skills.
+en otra carpeta y los cuatro puntos en un pedido de Anthropic con el aviso real de worktrees al final) y
+`packages/ai/test/cache-policy.test.ts` (los puntos según las partes con instrucciones). Fallan sin el cambio. Dos
+pruebas de OpenCode en `test/session-runner.test.ts` ahora esperan la fecha y el entorno antes de las skills.
 
 ## Cupo diario
 
@@ -319,7 +332,8 @@ Desde `.17`:
   o un `git rebase` detenidos a la mitad dejarían `node_modules` a medias, una carpeta a medio copiar o un
   `index.lock`.
 - Una búsqueda tampoco se escapa al fondo. Con `background: true` se detiene igual a los 120 segundos, aunque el modelo
-  pida más o no pida plazo.
+  pida más o no pida plazo. Si la persona la pasa al fondo, sola o con todo lo de la sesión, conserva su plazo y se
+  detiene a la misma hora.
 - Para saber si un comando es búsqueda se usa el lector de comandos que OpenCode usa en los permisos,
   `packages/core/src/shell/scan.ts`. Separa los tramos por `|`, `;`, `&&` y salto de línea, y respeta las comillas.
   Cada tramo tiene que ser una búsqueda o un listado de solo lectura:
@@ -331,11 +345,32 @@ Desde `.17`:
   - `cd` y sus pares, que solo cambian de carpeta
 
   Basta un tramo fuera de la lista, como `npm ci`, `git clone`, `Copy-Item`, `Remove-Item`, `python`, `Set-Content` u
-  `Out-File`, para que no sea búsqueda. Lo mismo si escribe a un archivo con `>` o `>>`. Mandar la salida a `$null`,
-  `/dev/null` o `nul`, o juntarla con `2>&1`, no cuenta como escribir. Las opciones que escriben o ejecutan, como
-  `find -delete`, `find -exec`, `fd -x`, `sort -o` o `uniq` con archivo de salida, también la sacan. Si la lectura
-  falla, si el shell es `cmd.exe` o si algo no calza, el comando no es búsqueda y pasa al fondo. `scan.ts` suma un
-  campo con el destino de cada redirección. La lista está en `packages/core/src/shell/search.ts`.
+  `Out-File`, para que no sea búsqueda. Lo mismo si escribe a un archivo con `>` o `>>`. Lo que cuenta como descarte
+  depende del shell. En PowerShell son `$null` y `nul`. En bash y los demás, solo `/dev/null`: ahí `> nul` y
+  `> '$null'` crean un archivo, y en PowerShell también `> '$null'`. Juntar la salida con `2>&1` no cuenta como
+  escribir.
+
+  En PowerShell tampoco es búsqueda un `=` fuera de comillas, como `$_.IsReadOnly = $true` o `$f = Get-Item x`, ni un
+  `[` fuera de comillas, como `[IO.StreamWriter]'y'`. Lo que está dentro de un texto entre comillas o de un comentario
+  no cuenta.
+
+  Las opciones que escriben, ejecutan otro programa o siguen un archivo también la sacan:
+  - `find -delete`, `-exec`, `-ok` y `-fprint`, y `fd -x`
+  - `sort` con `o` en un grupo de opciones cortas, como `-o` o `-uof`, con cualquier abreviación de `--output` o con
+    `--compress-program`, y `sort` de Windows con `/O`. En PowerShell, `sort` sin `.exe` es `Sort-Object` y no escribe.
+  - `uniq` con dos archivos, contando `-` como archivo, como `uniq - salida`
+  - `rg --pre`, `--pre-glob` y `--hostname-bin`
+  - `tree -o`, `-R` y `-H`
+  - `tail -f`, `-F` y `--follow`, y `Get-Content -Wait`: siguen un log de fondo y no deben morir a los 120 segundos
+
+  En bash, una variable antes del comando también la saca, como `PATH=. ls` o `LD_PRELOAD=./x.so ls`, porque puede
+  cambiar lo que corre. Solo pasan las que cambian cómo se imprime: `LC_*`, `LANG`, `LANGUAGE`, `TZ`, `TERM`,
+  `COLUMNS`, `LINES`, `NO_COLOR` y `GREP_COLOR` o `GREP_COLORS`.
+
+  Si la lectura falla, si el shell es `cmd.exe` o si algo no calza, el comando no es búsqueda y pasa al fondo. El
+  nombre del shell se lee sin `.exe`, así que `pwsh.exe` en Linux también es PowerShell. La lista está en
+  `packages/core/src/shell/search.ts`. `scan.ts` guarda el destino de cada redirección solo cuando se le pide con
+  `{ redirects: true }`. Sin la opción, sus resultados son los de OpenCode.
 - La descripción de la herramienta y la del parámetro `timeout` dicen qué pasa al vencer con una búsqueda y con lo
   demás. La del plazo ya no nombra un recorrido amplio del disco: dice que el plazo no hace aceptable una búsqueda
   amplia y pide una carpeta puntual con profundidad limitada. Mientras corre, la búsqueda sigue en el bloque de
@@ -347,22 +382,28 @@ Lo que no cubre:
 
 - Tras un reinicio o traspaso del servicio, una búsqueda cortada puede llegar con el aviso anterior, el de OpenCode,
   que sugiere un plazo mayor.
-- Si la persona pasa una búsqueda al fondo justo cuando vence su plazo, puede morir igual.
 - Si Windows no deja meter el proceso en un job, al detenerlo solo muere el proceso principal.
+- Se clasifica el comando que escribió el modelo. Un plugin con el hook `shell.create.before` puede cambiarlo después,
+  y el comando cambiado no se vuelve a clasificar.
 - Con `experimental.full_codemode` encendido, todo va por Code Mode: un comando que vence pasa al fondo, sea búsqueda o
   no, y el plazo se lee en milisegundos.
 - La regla de `NoClaude` es solo una instrucción: `read`, `glob` y `grep` no la bloquean.
+- PowerShell fuera de Windows se lee como en Windows. Allí `sort` es el de GNU y escribe con `-o`, y `> nul` crea un
+  archivo. Nadie del equipo usa pwsh en Linux.
 - Code Mode y las automatizaciones siguen como en OpenCode. Un plugin con el hook `shell.create.before` puede fijar
   otro plazo, porque el tope se aplica antes.
 
 Las pruebas del lector están en `packages/core/test/shell-search.test.ts`, que es nueva. Revisa búsquedas de
 PowerShell y de Unix que sí lo son, como `Get-ChildItem C:\ -Recurse | Select-String x`. Revisa comandos que no lo
-son, como `npm ci`, `git clone`, `dir > lista.txt` y `rg foo; rm -rf bar`. También separadores y redirecciones entre
-comillas, y lecturas que fallan. Las del prompt están en `session-system-prompt.test.ts`, `agent.test.ts` y
+son, como `npm ci`, `git clone`, `dir > lista.txt` y `rg foo; rm -rf bar`. Revisa los que pasan por un comando de la
+lista y escriben, ejecutan o siguen un archivo, como `$_.IsReadOnly = $true`, `sort -uof`, `uniq - salida`,
+`rg --pre`, `ls > nul` en bash y `tail -f`. También separadores y redirecciones entre comillas, el nombre del shell
+con `.exe` y lecturas que fallan. Las del prompt están en `session-system-prompt.test.ts`, `agent.test.ts` y
 `plugin/optimize.test.ts`, donde `normal` y `pro` siguen con el prompt por omisión.
 
 En `tool-shell.test.ts` hay pruebas nuevas. Una búsqueda directa se detiene con lo que encontró y el aviso nuevo. Una
-búsqueda con `background: true` se detiene a los 120 segundos, pida lo que pida. En Code Mode la misma búsqueda pasa al
+búsqueda con `background: true` se detiene a los 120 segundos, pida lo que pida. Una búsqueda que la persona pasa al
+fondo, sola o con todo lo de la sesión, se detiene igual a los 120 segundos. En Code Mode la misma búsqueda pasa al
 fondo. `timeout: 30` son 30 segundos. Una búsqueda guarda su plazo para un reinicio. "caps a longer foreground timeout
 at 120 seconds" revisa el tope con un comando que pasa al fondo y con una búsqueda que se detiene. Volvieron a la
 llamada directa las de OpenCode que prueban el paso al fondo: "moves a foreground timeout to the background and
@@ -374,14 +415,21 @@ timeout" y "records which call waits on a daemon command, and keeps no timeout f
 when the session is signaled" volvió a ser la de OpenCode y ya no es frágil: su plazo de 50 ahora son 50 segundos.
 Las nuevas y las que volvieron a la llamada directa fallan sin el cambio.
 
-`script/probar.sh` corre las de la herramienta solo en Linux: en Windows el guion usa bash y esas pruebas arman
-comandos de PowerShell. Corridas desde PowerShell en Windows, de las 384 pruebas de los seis archivos tocados o
-relacionados pasan 359 y se omiten 25. Las de reinicio y traspaso (`shell-restart.test.ts`,
-`session-execution.test.ts`, `shell.test.ts` y `job.test.ts`) pasan 94 y se omite 1. Una revisión independiente leyó
-las dos versiones anteriores. La primera pasaba todo comando al fondo, y sus hallazgos quedaron corregidos: Explore no
-traía la regla, con 60 segundos los builds de 1 a 2 minutos pasaban al fondo, y algunas frases chocaban si la carpeta
-de trabajo estaba dentro del perfil o de OneDrive. La segunda detenía todo comando, también un `npm ci`, un `git clone`
-o un `git rebase`. Ahora solo se detiene una búsqueda.
+`script/probar.sh` corre las de la herramienta y las del lector de OpenCode (`test/shell-scan`) solo en Linux. En
+Windows el guion usa bash, las de la herramienta arman comandos de PowerShell y las del lector comparan contra un bash
+real, y ahí fallan 142 por el entorno. Corridas desde PowerShell en Windows, de las 388 pruebas de los seis archivos
+tocados o relacionados pasan 363 y se omiten 25. Las de reinicio y traspaso (`shell-restart.test.ts`,
+`session-execution.test.ts`, `shell.test.ts` y `job.test.ts`) pasan 94 y se omite 1. Las del lector y los permisos de
+OpenCode (`test/shell-scan`, `shell-parse*` y `permission.test.ts`) dan lo mismo con y sin el parche: de 3.560, pasan
+2.286, se omiten 1.132 y fallan las mismas 142, todas de `shell-scan` por el entorno.
+
+Una revisión independiente leyó las tres versiones anteriores. La primera pasaba todo comando al fondo, y sus
+hallazgos quedaron corregidos: Explore no traía la regla, con 60 segundos los builds de 1 a 2 minutos pasaban al fondo,
+y algunas frases chocaban si la carpeta de trabajo estaba dentro del perfil o de OneDrive. La segunda detenía todo
+comando, también un `npm ci`, un `git clone` o un `git rebase`. La tercera rompía 14 pruebas del lector de OpenCode,
+tomaba por búsqueda comandos que escriben o siguen un archivo, y una búsqueda que la persona pasaba al fondo perdía su
+plazo. Ahora solo se detiene una búsqueda, y el lector queda como en OpenCode salvo que se le pida el destino de las
+redirecciones.
 
 ## Actividad durante la ejecución
 
