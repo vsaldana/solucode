@@ -869,7 +869,7 @@ index 0000000..d72e063
 +  })
 +})
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index 4b1a904..15958d9 100644
+index 4b1a904..68da04b 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
 @@ -274,6 +274,15 @@ const progressOverflowCommand = (bytes: number, release: string) =>
@@ -937,7 +937,7 @@ index 4b1a904..15958d9 100644
            )
            const id = ID.make(String(result.metadata?.shellID))
            yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
-@@ -1707,6 +1719,346 @@ describe("ShellTool", () => {
+@@ -1707,6 +1719,347 @@ describe("ShellTool", () => {
      }),
    )
  
@@ -1165,14 +1165,12 @@ index 4b1a904..15958d9 100644
 +    }),
 +  )
 +
-+  // SOLUCODE: Code Mode keeps OpenCode's behavior. A search that a direct call stops at its timeout moves to the
-+  // background there.
-+  it.live("stops a direct search but moves a Code Mode one to the background at its timeout", () =>
++  // SOLUCODE: the search's cap is for direct calls. A direct search is stopped at its timeout.
++  it.live("stops a direct search at its timeout", () =>
 +    withTempDir((tmp) => {
 +      reset()
 +      return withSession(tmp.path, (registry) =>
 +        Effect.gen(function* () {
-+          const shell = yield* Shell.Service
 +          const file = yield* writeFound(tmp.path)
 +          const direct = yield* executeTool(
 +            registry,
@@ -1180,34 +1178,37 @@ index 4b1a904..15958d9 100644
 +          )
 +          expect(direct.status).toBe("completed")
 +          expect(direct.content?.at(-1)).toEqual({ type: "text", text: stoppedNotice(1) })
-+          yield* registry.transform((editor) =>
-+            editor.update("shell", (tool) => {
-+              tool.options = { ...tool.options, codemode: true }
++        }),
++      )
++    }),
++  )
++
++  // SOLUCODE: Code Mode keeps OpenCode's behavior. Since 2.4.4 a Code Mode shell has no timeout: the same search gets
++  // no cap there, runs until it exits, and only the script's own timeout moves the script to the background.
++  codeModeIt.live("gives a Code Mode search no cap", () =>
++    withTempDir((tmp) => {
++      reset()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const timeouts: number[] = []
++          const hooks = yield* PluginHooks.Service
++          yield* hooks.register("shell", "create.before", (event) =>
++            Effect.sync(() => {
++              timeouts.push(event.timeout)
 +            }),
 +          )
-+          const result = yield* executeTool(registry, {
-+            sessionID,
-+            ...toolIdentity,
-+            call: {
-+              type: "tool-call",
-+              id: "call-code-mode-backgrounded",
-+              name: "execute",
-+              input: {
-+                code: `return await tools.shell(${JSON.stringify({ command: searchCommand(file), timeout: 50 })})`,
-+              },
-+            },
-+          })
++          const shell = yield* Shell.Service
++          const file = yield* writeFound(tmp.path)
++          const command = searchCommand(file)
++          const result = yield* runScript(registry, "call-code-mode-search", {
++            code: `return await tools.shell(${JSON.stringify({ command })})`,
++            timeout: 300,
++          }).pipe(Effect.timeout("5 seconds"))
 +          expect(result.status).toBe("completed")
-+          const running = JSON.parse(result.output.output)
-+          const id = ID.make(running.shellID)
-+          expect(running).toMatchObject({
-+            output: expect.stringContaining(
-+              "did not finish within its timeout of 0.05 seconds and was moved to the background",
-+            ),
-+            exitCode: null,
-+          })
-+          expect((yield* shell.get(id)).status).toBe("running")
-+          yield* shell.remove(id)
++          const running = yield* runningShell(command)
++          expect(running.status).toBe("running")
++          expect(timeouts).toEqual([0])
++          yield* shell.remove(running.id)
 +        }),
 +      )
 +    }),
@@ -1284,7 +1285,7 @@ index 4b1a904..15958d9 100644
    it.live("still cancels a timeout-promoted shell through its existing job handle", () =>
      withTempDir((tmp) => {
        reset()
-@@ -1714,7 +2066,7 @@ describe("ShellTool", () => {
+@@ -1714,7 +2067,7 @@ describe("ShellTool", () => {
          Effect.gen(function* () {
            const result = yield* executeTool(
              registry,
@@ -1293,7 +1294,7 @@ index 4b1a904..15958d9 100644
            )
            const id = ID.make(String(result.metadata?.shellID))
            const shell = yield* Shell.Service
-@@ -2133,7 +2485,8 @@ describe("ShellTool", () => {
+@@ -2133,7 +2486,8 @@ describe("ShellTool", () => {
              Stream.runHead,
              Effect.forkScoped({ startImmediately: true }),
            )
@@ -1303,7 +1304,7 @@ index 4b1a904..15958d9 100644
            const shellID = typeof settled.metadata?.shellID === "string" ? settled.metadata.shellID : undefined
            expect(settled.metadata).toMatchObject({ truncated: false })
            expect(shellID).toStartWith("sh_")
-@@ -2164,7 +2517,7 @@ describe("ShellTool", () => {
+@@ -2164,7 +2518,7 @@ describe("ShellTool", () => {
            expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
              text: expect.stringMatching(
                new RegExp(
@@ -1312,7 +1313,7 @@ index 4b1a904..15958d9 100644
                ),
              ),
              description: idleCommand,
-@@ -2272,16 +2625,17 @@ describe("ShellTool", () => {
+@@ -2272,16 +2626,17 @@ describe("ShellTool", () => {
              yield* shell.timeout(timedShellID, 50)
              expect((yield* shell.wait(timedShellID)).status).toBe("timeout")
  
@@ -1332,7 +1333,7 @@ index 4b1a904..15958d9 100644
              expect((yield* shell.get(clearedShellID)).status).toBe("running")
              yield* shell.remove(clearedShellID)
            }),
-@@ -2754,6 +3108,27 @@ describe("ShellTool stopped", () => {
+@@ -2754,6 +3109,27 @@ describe("ShellTool stopped", () => {
      }),
    )
  

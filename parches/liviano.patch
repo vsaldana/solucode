@@ -718,7 +718,7 @@ index 0000000..68aeee7
 +  })
 +})
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index 15958d9..c9be998 100644
+index 68da04b..2da7c52 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
 @@ -695,6 +695,43 @@ describe("ShellTool scanner permissions", () => {
