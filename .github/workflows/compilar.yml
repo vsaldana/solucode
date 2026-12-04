@@ -4,9 +4,12 @@
 # - Un tag v<versión>-solucode.<n> compila esa versión y publica el release con
 #   solucode-windows-x64.zip.
 # - A mano (workflow_dispatch) compila sin publicar: sirve para probar el parche.
-# - Cada lunes revisa si OpenCode sacó una versión nueva. Si la marca se aplica
-#   y compila, publica un prerelease v<nueva>-solucode.1; si no, abre un issue.
-#   El instalador del router no lo usa hasta que alguien suba VERSION y lo fije.
+# - Cada lunes revisa si OpenCode sacó una versión nueva y arma el informe de
+#   script/impacto.sh: qué parches piden mano y qué superficie cambió. Si los
+#   parches aplican y compila, publica un prerelease v<nueva>-solucode.0 con el
+#   informe en sus notas; si no, abre un issue con el informe. La revisión 0 es
+#   solo de prueba: el release de verdad es la .1, de un commit con VERSION subida.
+#   El instalador del router no lo usa hasta que alguien lo fije.
 name: compilar
 
 on:
@@ -43,6 +46,14 @@ jobs:
         run: bash script/plan.sh
         env:
           ENTRADA_VERSION: ${{ inputs.version }}
+
+      - name: Informe de la versión nueva
+        if: steps.plan.outputs.compilar == 'true' && steps.plan.outputs.modo == 'semanal'
+        run: |
+          if ! bash script/impacto.sh "${{ steps.plan.outputs.actual }}" "${{ steps.plan.outputs.version }}" > informe.md; then
+            echo "No se pudo armar el informe de impacto: ver el log de este paso." > informe.md
+          fi
+          cat informe.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Trae OpenCode y aplica la marca
         if: steps.plan.outputs.compilar == 'true'
@@ -125,9 +136,14 @@ jobs:
           v="${{ steps.plan.outputs.version }}"
           notas="SOLUCODE $tag. Se instala con: irm https://router.conversus.digital/instalar.ps1 | iex"
           if [ "${{ steps.plan.outputs.publicar }}" = prerelease ]; then
+            {
+              echo "$notas. Prerelease automático, de prueba: los parches aplican sobre OpenCode $v y compila."
+              echo "El instalador no lo usa. El release de verdad es v$v-solucode.1, de un commit con VERSION en $v."
+              echo
+              cat informe.md
+            } > notas.md
             gh release create "$tag" salida/solucode-windows-x64.zip salida/SHA256SUMS \
-              --target "$GITHUB_SHA" --prerelease --title "SOLUCODE $tag (prueba)" \
-              --notes "$notas. Prerelease automático: el instalador no lo usa hasta que se suba VERSION a $v."
+              --target "$GITHUB_SHA" --prerelease --title "SOLUCODE $tag (prueba)" --notes-file notas.md
           else
             gh release create "$tag" salida/solucode-windows-x64.zip salida/SHA256SUMS \
               --verify-tag --title "SOLUCODE $tag" --notes "$notas"
@@ -136,5 +152,16 @@ jobs:
       - name: Abre un issue si la versión nueva no compila
         if: failure() && steps.plan.outputs.modo == 'semanal'
         run: |
-          gh issue create --title "No se pudo compilar SOLUCODE sobre OpenCode ${{ steps.plan.outputs.version }}" \
-            --body "La revisión semanal no pudo aplicar la marca o compilar OpenCode ${{ steps.plan.outputs.version }}. Corrida: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Para arreglarlo: correr script/aplicar.sh con esa versión, ajustar parches/marca.py y regenerar parches/solucode.patch."
+          v="${{ steps.plan.outputs.version }}"
+          {
+            echo "La revisión semanal no pudo aplicar los parches o compilar OpenCode $v."
+            echo "Corrida: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            echo "Cómo seguir: README, «Pasar a una versión nueva de OpenCode»."
+            echo
+            if [ -s informe.md ]; then
+              cat informe.md
+            else
+              echo "No hay informe de impacto: la corrida falló antes de armarlo. Lo da script/impacto.sh <VERSION> $v."
+            fi
+          } > cuerpo.md
+          gh issue create --title "No se pudo compilar SOLUCODE sobre OpenCode $v" --body-file cuerpo.md
