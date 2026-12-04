@@ -263,7 +263,7 @@ pruebas de OpenCode en `test/session-runner.test.ts` ahora esperan la fecha y el
 
 Lo pidió Víctor el 03-12-2026, para que el equipo lo vea desde el 04-12-2026. El router lleva un cupo diario de Claude
 por persona. Cuando se acaba, Modelo Normal y Modelo Pro siguen respondiendo con Flash por detrás, sin error. Desde las
-15:00 se puede tomar de una bolsa común, y eso lo hace el router solo. La terminal muestra cuánto queda:
+15:00 se puede tomar de una bolsa común, y eso lo hace el router solo. Desde `.18`, la terminal muestra cuánto queda:
 
 - Va al final del renglón del modelo, bajo el cuadro de escritura. Se ve en el inicio y en la sesión, corra o no.
 - Con cupo dice "Cupo Claude hoy: 65%". Bajo 1% dice "menos de 1%".
