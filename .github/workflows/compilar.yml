@@ -98,10 +98,10 @@ jobs:
           revision="${{ steps.plan.outputs.solucode }}"
           salida="$(./dist-linux/cli-linux-x64/bin/opencode --version)"
           echo "$salida"
-          [ "$salida" = "solucode v$revision (basado en OpenCode $v)" ] || { echo "--version no dice lo esperado"; exit 1; }
+          [ "$salida" = "solucode v$revision (Solutoria)" ] || { echo "--version no dice lo esperado"; exit 1; }
           ./dist-linux/cli-linux-x64/bin/opencode --help | head -5
           exe=dist-windows/cli-windows-x64/bin/opencode.exe
-          for texto in "basado en OpenCode" "SOLUCODE | " "solucode/actualizacion.json"; do
+          for texto in "SOLUCODE | " "solucode/actualizacion.json"; do
             grep -a -q -F "$texto" "$exe" || { echo "el exe de Windows no trae: $texto"; exit 1; }
           done
           echo "la marca está en el exe de Windows"
@@ -123,7 +123,7 @@ jobs:
           set -euo pipefail
           tag="${{ steps.plan.outputs.tag }}"
           v="${{ steps.plan.outputs.version }}"
-          notas="SOLUCODE $tag: OpenCode $v (anomalyco/opencode, licencia MIT) con la marca de Solutoria. Se instala con: irm https://router.conversus.digital/instalar.ps1 | iex"
+          notas="SOLUCODE $tag. Se instala con: irm https://router.conversus.digital/instalar.ps1 | iex"
           if [ "${{ steps.plan.outputs.publicar }}" = prerelease ]; then
             gh release create "$tag" salida/solucode-windows-x64.zip salida/SHA256SUMS \
               --target "$GITHUB_SHA" --prerelease --title "SOLUCODE $tag (prueba)" \
