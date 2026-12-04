@@ -6,6 +6,9 @@
 //        [--instalador <instalar.ps1 del router> | --configuracion <opencode.jsonc>]
 //        [--exe <solucode.exe ya extraído>] [--conserva]
 //
+//   node script/humo.mjs --repartida --anterior <zip del release anterior> --version <2.4.4-solucode.2>
+//        [--sha256 <huella del ZIP publicado>]
+//
 // Qué revisa, en orden:
 //   zip            la huella, y lo mismo que exige el actualizador de quien ya tiene SOLUCODE: tres archivos planos
 //                  (solucode.exe, LICENSE, NOTICE) y un ejecutable de Windows.
@@ -19,14 +22,20 @@
 //   actualizacion  (con --anterior) lo que le pasa a quien se actualiza con otra terminal abierta: la terminal nueva
 //                  habla con el servicio anterior; después el servicio nuevo abre la base que dejó el anterior.
 //
-// Nada sale a internet: el router es falso y la llave, inventada. Cada instalación de prueba vive en una carpeta
-// temporal propia (perfil, AppData, ProgramData, base de datos), sin tocar el SOLUCODE instalado en el equipo.
+// Con --repartida es otra corrida, de un solo paso, para después de promover la versión en el router:
+//   repartida      quien tiene el release anterior la recibe: el ejecutable anterior, instalado en una carpeta propia,
+//                  lee el manifiesto de producción, baja el ZIP, valida su huella y se reemplaza con «upgrade».
+//
+// Nada sale a internet: el router es falso y la llave, inventada. La excepción es --repartida, que lee el manifiesto
+// público del router y baja el release, sin llave. Cada instalación de prueba vive en una carpeta temporal propia
+// (perfil, AppData, ProgramData, base de datos), sin tocar el SOLUCODE instalado en el equipo.
 // No trae dependencias: corre con el Node del runner.
 
 import { spawn, spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
+import https from "node:https"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -39,6 +48,7 @@ const args = (() => {
     const nombre = lista[i]
     if (!nombre.startsWith("--")) fallar(`argumento no esperado: ${nombre}`)
     if (nombre === "--conserva") out.conserva = true
+    else if (nombre === "--repartida") out.repartida = true
     else out[nombre.slice(2)] = lista[++i]
   }
   return out
@@ -49,12 +59,15 @@ function fallar(mensaje) {
   console.error(
     "uso: node script/humo.mjs --zip <zip> --version <versión> [--sha256 <huella>] [--anterior <zip>] [--instalador <instalar.ps1> | --configuracion <archivo>] [--exe <exe>] [--conserva]",
   )
+  console.error("     node script/humo.mjs --repartida --anterior <zip> --version <versión> [--sha256 <huella>]")
   process.exit(2)
 }
 
 if (!args.version || !/^\d+\.\d+\.\d+-solucode\.\d+$/.test(args.version))
   fallar("falta --version, con la forma 2.4.4-solucode.1")
-if (!args.zip && !args.exe) fallar("falta --zip (o --exe)")
+if (args.repartida) {
+  if (!args.anterior) fallar("--repartida necesita --anterior: el ZIP del release desde el que se actualiza")
+} else if (!args.zip && !args.exe) fallar("falta --zip (o --exe)")
 
 const aqui = path.dirname(fileURLToPath(import.meta.url))
 const windows = process.platform === "win32"
@@ -65,6 +78,8 @@ const agenteRouter =
   /^opencode\/[A-Za-z0-9._-]{1,40}\/([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-solucode\.[0-9]{1,6})?)\/([A-Za-z0-9._-]{1,40})$/
 // El plazo que el actualizador le da a «--version» del ejecutable que acaba de bajar.
 const plazoVersion = 30_000
+// El manifiesto que consulta toda terminal instalada (manifestURL en packages/cli/src/services/solucode-updater.ts).
+const manifiestoRouter = "https://router.conversus.digital/solucode/actualizacion.json"
 const resultados = []
 const notas = []
 
@@ -246,7 +261,7 @@ function bien(resultado, que) {
  */
 function pedir(url, cabeceras = {}) {
   return new Promise((resolve, reject) => {
-    const peticion = http.get(url, { headers: cabeceras, timeout: 30_000 }, (respuesta) => {
+    const peticion = (url.startsWith("https:") ? https : http).get(url, { headers: cabeceras, timeout: 30_000 }, (respuesta) => {
       const partes = []
       respuesta.on("data", (d) => partes.push(d))
       respuesta.on("end", () => resolve({ status: respuesta.statusCode, texto: Buffer.concat(partes).toString("utf8") }))
@@ -515,7 +530,53 @@ async function detenerServicio(exe, sitio) {
 
 // ---------- los pasos ----------
 
+/**
+ * Después de promover la versión en el router: ¿la recibe quien tiene la anterior? Es lo único que recorre el camino
+ * de verdad, con el manifiesto y la descarga de producción. Si la huella de apps/router/actualizacion.go quedó mal
+ * copiada, ninguna terminal puede actualizarse: aquí se ve en un minuto.
+ */
+async function repartida() {
+  const version = args.version
+  await paso("repartida", async () => {
+    exigir(windows, "el actualizador de SOLUCODE solo existe en Windows")
+    const publicado = await pedir(manifiestoRouter, { "User-Agent": "solucode-humo" })
+    exigir(publicado.status === 200, `${manifiestoRouter} respondió ${publicado.status}\n${recorte(publicado.texto, 300)}`)
+    const manifiesto = JSON.parse(publicado.texto)
+    exigir(
+      manifiesto.version === version,
+      `el router reparte la ${manifiesto.version} y se esperaba la ${version}: ¿ya se desplegó el cambio de apps/router/actualizacion.go?`,
+    )
+    if (args.sha256)
+      exigir(
+        manifiesto.sha256 === args.sha256.toLowerCase(),
+        `el router publica la huella ${manifiesto.sha256} y el ZIP del release tiene ${args.sha256}: nadie podría actualizarse`,
+      )
+    const casa = path.join(raiz, "repartida")
+    // Sin llave y sin la variable que apaga la actualización: lo que tiene cualquier equipo con SOLUCODE instalado.
+    const env = entorno(casa, { ROUTER_LLAVE: undefined, OPENCODE_DISABLE_AUTOUPDATE: undefined })
+    // El actualizador solo se activa en %LOCALAPPDATA%\solucode\solucode.exe: ahí queda el release anterior.
+    const exe = extraer(path.resolve(args.anterior), path.join(env.LOCALAPPDATA, "solucode")).exe
+    const dice = async (que) => bien(await correr(exe, ["--version"], { env, cwd: casa, plazo: 120_000 }), que).stdout.trim()
+    const antes = /^solucode v(\d+\.\d+\.\d+(?:-solucode\.\d+)?)\s/.exec(await dice("--version del anterior"))?.[1]
+    exigir(antes, "el ejecutable anterior no dice su versión")
+    exigir(antes !== version, `el anterior ya es la ${version}: no hay actualización que probar`)
+    const sube = await correr(exe, ["upgrade"], { env, cwd: casa, plazo: 10 * 60_000 })
+    bien(sube, "upgrade")
+    const ahora = await dice("--version después de actualizar")
+    exigir(
+      ahora === `solucode v${version} (Solutoria)`,
+      `después de «upgrade» el ejecutable dice «${ahora}» y se esperaba la ${version}\n--- upgrade\n${recorte(sube.stdout)}`,
+    )
+    const otra = bien(await correr(exe, ["upgrade"], { env, cwd: casa, plazo: 180_000 }), "upgrade, segunda vez")
+    exigir(otra.stdout.includes("ya está al día"), `con la versión nueva, «upgrade» no dice que está al día:\n${recorte(otra.stdout)}`)
+    notas.push(`manifiesto del router: versión ${manifiesto.version}, sha256 ${manifiesto.sha256}`)
+    notas.push(`de ${antes} a ${version}: «upgrade» tardó ${(sube.ms / 1000).toFixed(1)} s en bajar, validar y reemplazar`)
+    return `la ${antes} se actualizó sola a la ${version} con el manifiesto y la descarga de producción`
+  })
+}
+
 async function principal() {
+  if (args.repartida) return repartida()
   const version = args.version
   let exe = args.exe ? path.resolve(args.exe) : undefined
 
@@ -718,9 +779,15 @@ async function principal() {
 function informe() {
   const fallas = resultados.filter((r) => !r.bien)
   const lineas = [
-    `## Prueba de humo de solucode.exe ${args.version}`,
+    args.repartida
+      ? `## SOLUCODE ${args.version}: actualización desde el router de producción`
+      : `## Prueba de humo de solucode.exe ${args.version}`,
     "",
-    fallas.length === 0 ? `Los ${resultados.length} pasos pasaron.` : `**Fallaron ${fallas.length} de ${resultados.length} pasos.**`,
+    fallas.length > 0
+      ? `**Fallaron ${fallas.length} de ${resultados.length} pasos.**`
+      : resultados.length === 1
+        ? "El paso pasó."
+        : `Los ${resultados.length} pasos pasaron.`,
     "",
     "| Paso | Resultado | Tiempo | Detalle |",
     "| --- | --- | --- | --- |",
