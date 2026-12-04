@@ -1,0 +1,118 @@
+# Prueba de humo del solucode.exe en un Windows de verdad: script/humo.mjs.
+#
+# - compilar.yml la llama con el ZIP que acaba de armar, y no publica si falla.
+# - A mano (workflow_dispatch) prueba un release ya publicado: gh workflow run humo -f tag=v2.4.4-solucode.1
+# - En un PR que cambia la prueba, corre contra el último release: así la prueba se prueba antes de integrarse.
+#
+# Además del ejecutable usa dos cosas de afuera, y ninguna la hace fallar si falta:
+# - el release anterior del fork, para probar la actualización desde él;
+# - la configuración que entrega hoy el instalador del router. Si no se puede bajar, usa la copia de
+#   script/humo/opencode.jsonc y lo avisa.
+name: humo
+
+on:
+  workflow_call:
+    inputs:
+      artefacto:
+        description: "Artefacto de esta corrida con solucode-windows-x64.zip y SHA256SUMS"
+        required: true
+        type: string
+      version:
+        description: "La versión que tiene que decir el ejecutable, sin v (2.4.4-solucode.1)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release publicado que se prueba (vacío: el último)"
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - "script/humo.mjs"
+      - "script/humo/**"
+      - ".github/workflows/humo.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  humo:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: El ZIP de esta corrida
+        if: inputs.artefacto != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artefacto }}
+          path: salida
+
+      - id: que
+        name: Qué se prueba
+        env:
+          ARTEFACTO: ${{ inputs.artefacto }}
+          VERSION_ESPERADA: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ARTEFACTO:-}" ]; then
+            version="$VERSION_ESPERADA"
+          else
+            tag="${TAG:-}"
+            [ -n "$tag" ] || tag="$(gh release view --json tagName -q .tagName)"
+            version="${tag#v}"
+            mkdir -p salida
+            gh release download "$tag" --pattern solucode-windows-x64.zip --pattern SHA256SUMS --dir salida
+          fi
+          huella="$(grep -F 'solucode-windows-x64.zip' salida/SHA256SUMS | cut -d' ' -f1)"
+          [ -n "$huella" ] || { echo "SHA256SUMS no trae la huella de solucode-windows-x64.zip" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "huella=$huella" >> "$GITHUB_OUTPUT"
+          echo "se prueba $version, sha256 $huella"
+
+      # El release publicado más alto por debajo de la versión que se prueba: de ahí viene quien se actualiza.
+      - id: anterior
+        name: Release anterior
+        run: |
+          set -euo pipefail
+          yo="v${{ steps.que.outputs.version }}"
+          anterior="$( { gh release list --limit 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-solucode\.[0-9]+$' || true; echo "$yo"; } \
+            | sort -V -u | awk -v yo="$yo" '$0 == yo { print previo; exit } { previo = $0 }')"
+          if [ -z "$anterior" ]; then
+            echo "::warning::No hay un release anterior a $yo: la actualización no se prueba."
+            exit 0
+          fi
+          mkdir -p anterior
+          gh release download "$anterior" --pattern solucode-windows-x64.zip --dir anterior
+          echo "tag=$anterior" >> "$GITHUB_OUTPUT"
+          echo "la actualización se prueba desde $anterior"
+
+      - id: instalador
+        name: Configuración del instalador en producción
+        run: |
+          if curl -fsS --retry 2 --max-time 30 -o instalar.ps1 https://router.conversus.digital/instalar.ps1; then
+            echo "bajado=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No se pudo bajar instalar.ps1 del router: la prueba usa la copia de script/humo/opencode.jsonc."
+          fi
+
+      - name: Prueba de humo
+        run: |
+          set -euo pipefail
+          argumentos=(--zip salida/solucode-windows-x64.zip --version "${{ steps.que.outputs.version }}" --sha256 "${{ steps.que.outputs.huella }}")
+          [ -z "${{ steps.anterior.outputs.tag }}" ] || argumentos+=(--anterior anterior/solucode-windows-x64.zip)
+          [ "${{ steps.instalador.outputs.bajado }}" != true ] || argumentos+=(--instalador instalar.ps1)
+          node script/humo.mjs "${argumentos[@]}"

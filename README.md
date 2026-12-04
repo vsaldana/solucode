@@ -479,11 +479,24 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - `REVISION` es la revisión SOLUCODE. Las compilaciones manuales la usan; los releases usan el tag completo, también dentro del ejecutable y del servicio. El tag de un release tiene que ser `v<VERSION>-solucode.<REVISION>`: `script/plan.sh` rechaza cualquier otro, porque el tag decide qué OpenCode se compila y `VERSION`, sobre cuál se probaron los parches.
 - `parches/serie` lista los parches en el orden en que se aplican. Es la única lista: un parche nuevo se anota ahí.
 - `script/aplicar.sh <versión> <carpeta>` trae OpenCode en esa versión y aplica la serie con `git apply` estricto. Usa una carpeta nueva: el guion no borra destinos existentes. Si un parche no calza, falla y dice cuál. Solo el primero, `solucode.patch`, tiene respaldo: `parches/marca.py` hace los mismos cambios buscando los textos.
-- `inventario.txt` es la superficie de la versión publicada: comandos, rutas del servicio, herramientas, flags, variables de entorno y destinos de red. Lo escribe `script/inventario.sh`, y `verificar.yml` falla si cambió sin regenerarlo. La diferencia queda en el PR, a la vista de quien revisa.
+- `inventario.txt` es la superficie de la versión publicada: comandos y sus opciones, rutas del servicio, migraciones de la base, herramientas, flags, variables de entorno y destinos de red. Va por archivos y por declaración, porque una ruta nueva en un grupo que ya existía no cambia ningún nombre de archivo. Lo escribe `script/inventario.sh`, y `verificar.yml` falla si cambió sin regenerarlo. La diferencia queda en el PR, a la vista de quien revisa.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. Corre todos los grupos aunque uno falle y al final dice cuáles fallaron. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
-- `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
+- `script/humo.mjs` es la prueba de humo: corre de verdad el `solucode.exe` de un ZIP, en Windows, sin dependencias y sin salir a internet. Cada instalación de prueba vive en una carpeta temporal propia (perfil, AppData, ProgramData, base y puerto del servicio), así que no toca el SOLUCODE del equipo. Revisa, en orden:
+  - el ZIP con las reglas del actualizador (la huella y tres archivos planos) y `--version` dentro de su plazo;
+  - el servicio: dice su versión, pide contraseña y no atiende a un navegador;
+  - con la configuración que deja el instalador del router, `models` lista solo los tres modelos del router;
+  - una consulta completa contra un router falso: llega con el `User-Agent` `opencode/<canal>/<versión>/cli` y con la llave, que es lo que el router lee, y la respuesta sale por la terminal;
+  - la herramienta de comandos: el modelo falso pide un comando y recibe su salida;
+  - la actualización desde el release anterior: la terminal nueva habla con el servicio anterior, que es lo que le pasa a quien se actualiza con otra terminal abierta, y después el servicio nuevo abre la base que dejó el anterior, con sus sesiones.
+
+  A mano: `node script/humo.mjs --zip <zip> --version <versión> [--anterior <zip del release anterior>]`. El entorno de la prueba pasa solo las variables del sistema: OpenCode toma por proveedor cualquier llave que encuentre en el entorno.
+- `.github/workflows/humo.yml` la corre en `windows-latest`: con el ZIP de una corrida de `compilar`, contra un release ya publicado (`gh workflow run humo -f tag=v<versión>-solucode.<n>`) y en los PR que cambian la prueba. Usa la configuración que entrega hoy `instalar.ps1` en producción y avisa si `script/humo/opencode.jsonc`, su copia, quedó atrás.
+- `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode, en tres trabajos: compilar (Linux) arma el ZIP, humo (Windows) lo prueba y publicar lo sube. Nada se publica sin la prueba de humo.
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
-  - cada lunes revisa si hay una versión nueva de OpenCode y arma el informe de `script/impacto.sh`. Si los parches aplican y compila, publica el prerelease de prueba `v<nueva>-solucode.0`; si no, abre un issue con el informe.
+  - a mano compila y prueba sin publicar, y muestra las notas que publicaría;
+  - cada lunes revisa si hay una versión nueva de OpenCode y arma el informe de `script/impacto.sh`. Si los parches aplican, compila y pasa la prueba de humo, publica el prerelease de prueba `v<nueva>-solucode.0`; si no, abre un issue con el informe;
+  - a mano con `-f ensayo=true` hace lo del lunes contra la última versión de OpenCode, aunque no sea nueva, sin publicar ni abrir issues.
+- `script/notas.sh` arma los textos del release, del prerelease y del issue.
 
 Los parches, en orden:
 
@@ -513,8 +526,8 @@ Los parches, en orden:
 
 El 04-12-2026 el paso de 2.4.2 a 2.4.4 tomó cuatro rondas de CI. De los 19 parches, 7 chocaron con cambios de OpenCode, y OpenCode trajo rutas y un comando nuevos en archivos que ningún parche tocaba. Los pasos de abajo salen de ahí.
 
-1. **Mira el informe antes de empezar.** `bash script/impacto.sh <VERSION> <nueva>` tarda segundos y no cambia nada. Dice qué parches se adaptan solos, cuáles chocan y en qué archivos, y qué superficie agregó o quitó OpenCode. La revisión de los lunes lo deja en el issue o en las notas del prerelease.
-2. **Pasa la serie como commits.** En una carpeta nueva, fuera del repo o en `upstream/`:
+1. **Mira el informe antes de empezar.** `bash script/impacto.sh <VERSION> <nueva>` tarda segundos y no cambia nada. Dice qué parches se adaptan solos, cuáles chocan y en qué archivos, qué archivos sensibles cambiaron (permisos, policies, texto de sistema, servicio, migraciones) y qué superficie agregó o quitó OpenCode. Los archivos sensibles se leen aunque ningún parche los toque: en 2.4.4 cambiaron así los permisos, las policies y 67 migraciones. La revisión de los lunes deja el informe en el issue o en las notas del prerelease.
+2. **Pasa la serie como commits.** En una carpeta nueva y vacía, fuera del repo (dentro, solo `upstream/` está ignorada, y es la que usa `aplicar.sh`):
 
    ```bash
    bash script/serie.sh importar <VERSION> <carpeta>   # un commit por parche, sobre la versión actual
@@ -531,14 +544,14 @@ El 04-12-2026 el paso de 2.4.2 a 2.4.4 tomó cuatro rondas de CI. De los 19 parc
    bash script/inventario.sh <carpeta> > inventario.txt   # la superficie de la versión nueva
    ```
 
-   Mira cada línea de `git diff inventario.txt`: un comando, una ruta, un flag, una variable o un destino de red nuevo pide decidir si SOLUCODE lo quiere, lo cierra o le da lo mismo. La decisión va en el PR. Sube `VERSION`, deja `REVISION` en 1 y corrige la versión que nombra el comienzo de este README.
-6. **Un push con todo, y el CI completo.** `gh workflow run verificar --ref <rama>` y `gh workflow run compilar --ref <rama>` (compila sin publicar). Si una corrida falla, se lee su log completo y los arreglos suben juntos en el push siguiente, no uno por hallazgo.
-7. **Integra y publica.** PR, merge y el tag `v<nueva>-solucode.1` sobre `main`. Si el tag no corresponde a `VERSION` y `REVISION`, `compilar.yml` falla sin publicar.
-8. **Antes de repartirla, prueba el release publicado.** Con el `solucode.exe` del ZIP, `--standalone` y datos aparte, contra el router real:
-   - `--version` dice `solucode v<nueva>-solucode.1 (Solutoria)`: el actualizador de las versiones instaladas exige ese formato;
-   - `solucode models` lista solo los modelos del router, con la configuración de máquina que escribió el instalador (`archivoOpenCode`, en `apps/router` de conversusgo), sin reescribirla: la actualización automática cambia el ejecutable y no esa configuración;
-   - los tres modelos responden, y uno usa una herramienta;
-   - el `User-Agent` sigue siendo `opencode/<canal>/<versión>/cli`: el router lee de ahí la versión mínima.
+   Mira cada línea de `git diff inventario.txt`: un comando, una opción, una ruta, una migración, un flag, una variable o un destino de red nuevo pide decidir si SOLUCODE lo quiere, lo cierra o le da lo mismo. La decisión va en el PR. Sube `VERSION`, deja `REVISION` en 1 y corrige la versión que nombra el comienzo de este README.
+6. **Un push con todo, y el CI completo.** `gh workflow run verificar --ref <rama>` y `gh workflow run compilar --ref <rama>`: compila sin publicar y corre la prueba de humo del ejecutable en Windows, con la actualización desde el release anterior. El resumen de la corrida trae su tabla. Si una corrida falla, se lee su log completo y los arreglos suben juntos en el push siguiente, no uno por hallazgo.
+7. **Integra y publica.** PR, merge y el tag `v<nueva>-solucode.1` sobre `main`. Si el tag no corresponde a `VERSION` y `REVISION`, o si el ejecutable no pasa la prueba de humo, `compilar.yml` falla sin publicar.
+8. **Antes de repartirla, mira lo que la prueba de humo no ve.** Sobre ese mismo ZIP ya quedó comprobado `--version`, los modelos con la configuración del instalador, una consulta con herramienta, el `User-Agent` y la actualización desde el release anterior. Falta lo que pide el router de verdad y una persona mirando. En un equipo, con las terminales de SOLUCODE cerradas y el `solucode.exe` del ZIP copiado sobre `%LOCALAPPDATA%\solucode\solucode.exe` (el actualizador no lo devuelve a la versión anterior: solo acepta versiones mayores):
+   - la terminal abre en un proyecto, con su saludo, sus consejos y el cupo;
+   - los tres modelos responden contra el router real, y uno usa una herramienta.
+
+   Ese equipo es el único ensayo posible: después del paso 9 la recibe todo el equipo.
 9. **Repártela.** En conversusgo, `versionSolucode` y `sha256Solucode` en `apps/router/actualizacion.go`, con la huella de `SHA256SUMS`. Desde que se despliega, cada terminal abierta la baja sola en diez minutos, y no hay vuelta atrás a la versión anterior de OpenCode: el canal solo acepta versiones mayores.
 
 El exe no está firmado con Authenticode: el de OpenCode lo firma OpenCode, y esta compilación no tiene su certificado.

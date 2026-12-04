@@ -6,10 +6,18 @@
 # - A mano (workflow_dispatch) compila sin publicar: sirve para probar el parche.
 # - Cada lunes revisa si OpenCode sacó una versión nueva y arma el informe de
 #   script/impacto.sh: qué parches piden mano y qué superficie cambió. Si los
-#   parches aplican y compila, publica un prerelease v<nueva>-solucode.0 con el
-#   informe en sus notas; si no, abre un issue con el informe. La revisión 0 es
-#   solo de prueba: el release de verdad es la .1, de un commit con VERSION subida.
-#   El instalador del router no lo usa hasta que alguien lo fije.
+#   parches aplican, compila y pasa la prueba de humo, publica un prerelease
+#   v<nueva>-solucode.0 con el informe en sus notas; si no, abre un issue con el
+#   informe. La revisión 0 es solo de prueba: el release de verdad es la .1, de
+#   un commit con VERSION subida. El instalador del router no lo usa hasta que
+#   alguien lo fije.
+# - A mano con «ensayo» hace lo mismo que el lunes, contra la última versión de
+#   OpenCode aunque no sea nueva, sin publicar ni abrir issues: para ver correr
+#   esos pasos sin esperar a que haya versión.
+#
+# Nada se publica sin la prueba de humo (humo.yml): el solucode.exe del ZIP corre
+# en un Windows de verdad antes de que exista el release. Son tres trabajos:
+# compilar (Linux) arma el ZIP, humo (Windows) lo prueba y publicar lo sube.
 name: compilar
 
 on:
@@ -18,9 +26,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versión de OpenCode, sin v (vacío: la de VERSION)"
+        description: "Versión de OpenCode, sin v (vacío: la de VERSION; en un ensayo, la última)"
         required: false
         type: string
+      ensayo:
+        description: "Ensaya la revisión semanal: informe, compilación, prueba de humo y notas, sin publicar"
+        required: false
+        type: boolean
+        default: false
   schedule:
     - cron: "23 9 * * 1"
 
@@ -36,8 +49,19 @@ jobs:
   compilar:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: read
     env:
       GH_TOKEN: ${{ github.token }}
+    outputs:
+      compilar: ${{ steps.plan.outputs.compilar }}
+      version: ${{ steps.plan.outputs.version }}
+      solucode: ${{ steps.plan.outputs.solucode }}
+      tag: ${{ steps.plan.outputs.tag }}
+      publicar: ${{ steps.plan.outputs.publicar }}
+      modo: ${{ steps.plan.outputs.modo }}
+      ensayo: ${{ steps.plan.outputs.ensayo }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,6 +70,7 @@ jobs:
         run: bash script/plan.sh
         env:
           ENTRADA_VERSION: ${{ inputs.version }}
+          ENTRADA_ENSAYO: ${{ inputs.ensayo }}
 
       - name: Informe de la versión nueva
         if: steps.plan.outputs.compilar == 'true' && steps.plan.outputs.modo == 'semanal'
@@ -54,6 +79,15 @@ jobs:
             echo "No se pudo armar el informe de impacto: ver el log de este paso." > informe.md
           fi
           cat informe.md >> "$GITHUB_STEP_SUMMARY"
+
+      # Aparte del ZIP: si la compilación falla, el issue igual lleva el informe.
+      - name: Guarda el informe
+        if: steps.plan.outputs.compilar == 'true' && steps.plan.outputs.modo == 'semanal'
+        uses: actions/upload-artifact@v4
+        with:
+          name: informe
+          path: informe.md
+          retention-days: 14
 
       - name: Trae OpenCode y aplica la marca
         if: steps.plan.outputs.compilar == 'true'
@@ -128,40 +162,108 @@ jobs:
           (cd salida && sha256sum solucode-windows-x64.zip > SHA256SUMS && cat SHA256SUMS)
           ls -la salida
 
+      # El ZIP ya viene comprimido: el artefacto lo guarda tal cual. Es el mismo archivo que prueba humo y que sube
+      # publicar, y la huella de SHA256SUMS viaja con él.
+      - name: Guarda el zip para la prueba de humo
+        if: steps.plan.outputs.compilar == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: solucode-windows-x64
+          path: |
+            salida/solucode-windows-x64.zip
+            salida/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  humo:
+    needs: compilar
+    if: needs.compilar.outputs.compilar == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/humo.yml
+    with:
+      artefacto: solucode-windows-x64
+      version: ${{ needs.compilar.outputs.solucode }}
+
+  # Corre también en una corrida manual o de ensayo, hasta la última línea: ahí muestra lo que publicaría y no
+  # publica. Así los pasos de publicar se ven correr antes del tag que importa.
+  publicar:
+    needs: [compilar, humo]
+    if: needs.compilar.outputs.compilar == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: El ZIP que pasó la prueba de humo
+        uses: actions/download-artifact@v4
+        with:
+          name: solucode-windows-x64
+          path: salida
+
+      - name: El informe de la versión nueva
+        if: needs.compilar.outputs.modo == 'semanal'
+        uses: actions/download-artifact@v4
+        with:
+          name: informe
+
       - name: Publica
-        if: steps.plan.outputs.compilar == 'true' && steps.plan.outputs.publicar != 'nada'
         run: |
           set -euo pipefail
-          tag="${{ steps.plan.outputs.tag }}"
-          v="${{ steps.plan.outputs.version }}"
-          notas="SOLUCODE $tag. Se instala con: irm https://router.conversus.digital/instalar.ps1 | iex"
-          if [ "${{ steps.plan.outputs.publicar }}" = prerelease ]; then
-            {
-              echo "$notas. Prerelease automático, de prueba: los parches aplican sobre OpenCode $v y compila."
-              echo "El instalador no lo usa. El release de verdad es v$v-solucode.1, de un commit con VERSION en $v."
-              echo
-              cat informe.md
-            } > notas.md
-            gh release create "$tag" salida/solucode-windows-x64.zip salida/SHA256SUMS \
-              --target "$GITHUB_SHA" --prerelease --title "SOLUCODE $tag (prueba)" --notes-file notas.md
-          else
-            gh release create "$tag" salida/solucode-windows-x64.zip salida/SHA256SUMS \
-              --verify-tag --title "SOLUCODE $tag" --notes "$notas"
-          fi
+          (cd salida && sha256sum --check SHA256SUMS)
+          tag="${{ needs.compilar.outputs.tag }}"
+          v="${{ needs.compilar.outputs.version }}"
+          publicar="${{ needs.compilar.outputs.publicar }}"
+          case "${{ needs.compilar.outputs.modo }}" in
+            semanal) bash script/notas.sh prerelease "${tag:-v$v-solucode.0}" "$v" informe.md > notas.md ;;
+            *) bash script/notas.sh release "${tag:-v${{ needs.compilar.outputs.solucode }}}" > notas.md ;;
+          esac
+          case "$publicar" in
+            prerelease)
+              gh release create "$tag" salida/solucode-windows-x64.zip salida/SHA256SUMS \
+                --target "$GITHUB_SHA" --prerelease --title "SOLUCODE $tag (prueba)" --notes-file notas.md
+              ;;
+            release)
+              gh release create "$tag" salida/solucode-windows-x64.zip salida/SHA256SUMS \
+                --verify-tag --title "SOLUCODE $tag" --notes-file notas.md
+              ;;
+            *)
+              {
+                echo "## No se publica"
+                echo
+                echo "Corrida manual o de ensayo: el ZIP compiló y pasó la prueba de humo, y queda como artefacto de la corrida. Estas serían las notas del release:"
+                echo
+                cat notas.md
+              } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+          esac
 
-      - name: Abre un issue si la versión nueva no compila
-        if: failure() && steps.plan.outputs.modo == 'semanal'
+  avisar:
+    needs: [compilar, humo, publicar]
+    if: always() && needs.compilar.outputs.modo == 'semanal' && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: El informe de la versión nueva
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: informe
+
+      - name: Abre un issue si la versión nueva no queda lista
         run: |
-          v="${{ steps.plan.outputs.version }}"
-          {
-            echo "La revisión semanal no pudo aplicar los parches o compilar OpenCode $v."
-            echo "Corrida: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
-            echo "Cómo seguir: README, «Pasar a una versión nueva de OpenCode»."
-            echo
-            if [ -s informe.md ]; then
-              cat informe.md
-            else
-              echo "No hay informe de impacto: la corrida falló antes de armarlo. Lo da script/impacto.sh <VERSION> $v."
-            fi
-          } > cuerpo.md
-          gh issue create --title "No se pudo compilar SOLUCODE sobre OpenCode $v" --body-file cuerpo.md
+          set -euo pipefail
+          v="${{ needs.compilar.outputs.version }}"
+          bash script/notas.sh issue "$v" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" informe.md > cuerpo.md
+          if [ "${{ needs.compilar.outputs.ensayo }}" = true ]; then
+            { echo "## Ensayo: este sería el issue"; echo; cat cuerpo.md; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            gh issue create --title "No se pudo compilar SOLUCODE sobre OpenCode $v" --body-file cuerpo.md
+          fi
