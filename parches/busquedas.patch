@@ -219,10 +219,10 @@ index d930faa..cbb2631 100644
        continue
 diff --git a/packages/core/src/shell/search.ts b/packages/core/src/shell/search.ts
 new file mode 100644
-index 0000000..d3650e0
+index 0000000..63b3275
 --- /dev/null
 +++ b/packages/core/src/shell/search.ts
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,214 @@
 +export * as ShellSearch from "./search.js"
 +
 +import { ShellScan } from "./scan.js"
@@ -319,7 +319,8 @@ index 0000000..d3650e0
 +      return !alias && args.some((arg) => /^-[^-]*o/.test(arg) || /^--(?:o|co)/.test(arg) || /^\/o/i.test(arg))
 +    // rg runs the --pre program on each file.
 +    case "rg":
-+      return args.some((arg) => /^--pre(?:-glob)?(?:=|$)/.test(arg))
++      // --pre and --hostname-bin run the program they name.
++      return args.some((arg) => /^--(?:pre(?:-glob)?|hostname-bin)(?:=|$)/.test(arg))
 +    // tree writes with -o, and -R and -H make it write HTML files.
 +    case "tree":
 +      return args.some((arg) => /^-[^-]*[oRH]/.test(arg))
@@ -388,6 +389,20 @@ index 0000000..d3650e0
 +  return code
 +}
 +
++// Variables that only change how a command prints, never what runs. Any other one set before the command, or one this
++// reading cannot parse, makes it not a search.
++const HARMLESS_VARIABLE = /^(?:LC_[A-Z]+|LANG|LANGUAGE|TZ|TERM|COLUMNS|LINES|NO_COLOR|GREP_COLORS?)$/
++
++const harmlessAssignments = (source: string) => {
++  let rest = source.trimStart()
++  for (;;) {
++    const found = /^([A-Za-z_][A-Za-z0-9_]*)=('[^']*'|"[^"]*"|[^'"\s]*)(?=\s|$)/.exec(rest)
++    if (!found) return true
++    if (!HARMLESS_VARIABLE.test(found[1])) return false
++    rest = rest.slice(found[0].length).trimStart()
++  }
++}
++
 +const name = (word: string) => word.toLowerCase().replace(/\.(?:exe|com)$/, "")
 +
 +/** Whether every command in `command`, as `shell` reads it, is a read-only search or listing. */
@@ -411,6 +426,9 @@ index 0000000..d3650e0
 +    const discard = powershell ? DISCARD.powershell : DISCARD.posix
 +    return scanned.commands.every((item) => {
 +      if (item.redirects?.some((target) => !discard.has(powershell ? target.toLowerCase() : target))) return false
++      // A variable set before the command, such as PATH=. ls or LD_PRELOAD=./x.so ls, can change what runs. The scanner
++      // drops it from the words, so it is read from the command's source. Only locale and display variables pass.
++      if (!powershell && !harmlessAssignments(item.resource)) return false
 +      const word = item.words[0] ?? ""
 +      const verb = name(word)
 +      return VERBS.has(verb) && !excluded(verb, item.words.slice(1), powershell && verb === word.toLowerCase())
@@ -695,10 +713,10 @@ index 874c172..c269bdb 100644
 +})
 diff --git a/packages/core/test/shell-search.test.ts b/packages/core/test/shell-search.test.ts
 new file mode 100644
-index 0000000..8fe48c5
+index 0000000..d72e063
 --- /dev/null
 +++ b/packages/core/test/shell-search.test.ts
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,164 @@
 +import { describe, expect, test } from "bun:test"
 +import { ShellSearch } from "@opencode/core/shell/search"
 +
@@ -747,6 +765,7 @@ index 0000000..8fe48c5
 +        "fd -HI foo",
 +        "locate foo | uniq -c",
 +        "LC_ALL=C grep foo x",
++        "LANG=C TZ=UTC ls -la",
 +        "tail -n 20 /tmp/x",
 +        "tree -L 2",
 +        "cat a b | sort -u",
@@ -824,6 +843,10 @@ index 0000000..8fe48c5
 +        "uniq -- -x out",
 +        "rg --pre cat x",
 +        "rg --pre-glob '*.gz' x",
++        "rg --hostname-bin=./x --hyperlink-format=default foo",
++        "PATH=. ls",
++        "LD_PRELOAD=./x.so ls -la",
++        "FOO=1 grep x y",
 +        "tree -R",
 +        "tree -H .",
 +        "ls > nul",
