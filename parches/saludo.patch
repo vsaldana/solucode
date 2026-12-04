@@ -106,7 +106,7 @@ index 0000000..89db574
 +  )
 +}
 diff --git a/packages/tui/src/routes/home.tsx b/packages/tui/src/routes/home.tsx
-index 90e1a94..6cfdee4 100644
+index c3c0fe3..7b3883a 100644
 --- a/packages/tui/src/routes/home.tsx
 +++ b/packages/tui/src/routes/home.tsx
 @@ -1,6 +1,7 @@
@@ -117,7 +117,7 @@ index 90e1a94..6cfdee4 100644
  import { useArgs } from "../context/args"
  import { useRouteData } from "../context/route"
  import { usePromptRef } from "../context/prompt"
-@@ -97,6 +98,7 @@ export function Home() {
+@@ -100,6 +101,7 @@ export function Home() {
            <Logo />
          </box>
          <box height={1} flexShrink={0} />

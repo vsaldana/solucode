@@ -118,10 +118,10 @@ index f7f85a6..d8acc0a 100644
      Effect.gen(function* () {
        const prepared = yield* compileRequest(
 diff --git a/packages/core/src/instruction-discovery.ts b/packages/core/src/instruction-discovery.ts
-index b7b6aaf..a6c46be 100644
+index ea384f2..53143c1 100644
 --- a/packages/core/src/instruction-discovery.ts
 +++ b/packages/core/src/instruction-discovery.ts
-@@ -44,7 +44,11 @@ export interface Interface extends State.Transformable<Editor> {
+@@ -43,7 +43,11 @@ export interface Interface extends State.Transformable<Editor> {
    // Read CLAUDE.md where no AGENTS.md exists, and ~/.claude/CLAUDE.md when the global AGENTS.md is missing.
    readonly claude: boolean
    readonly list: () => Effect.Effect<File[] | Instructions.Unavailable>
@@ -134,7 +134,7 @@ index b7b6aaf..a6c46be 100644
  }
  
  export const Options = Schema.Struct({
-@@ -81,7 +85,10 @@ export const layer = (options?: Options) =>
+@@ -80,7 +84,10 @@ export const layer = (options?: Options) =>
          notify: () => bus.publish(Event.Updated, {}).pipe(Effect.asVoid),
        })
  
@@ -146,7 +146,7 @@ index b7b6aaf..a6c46be 100644
          Instructions.make<ReadonlyArray<File>>({
            key,
            codec: Schema.toCodecJson(Files),
-@@ -90,6 +97,7 @@ export const layer = (options?: Options) =>
+@@ -89,6 +96,7 @@ export const layer = (options?: Options) =>
              initial: render,
              changed: renderUpdate,
              removed: () => "Previously loaded instructions no longer apply.",
@@ -154,7 +154,7 @@ index b7b6aaf..a6c46be 100644
            },
          })
  
-@@ -106,10 +114,10 @@ export const layer = (options?: Options) =>
+@@ -105,10 +113,10 @@ export const layer = (options?: Options) =>
          transform: state.transform,
          reload: state.reload,
          list,
@@ -168,7 +168,7 @@ index b7b6aaf..a6c46be 100644
          }),
        })
      }),
-@@ -139,6 +147,16 @@ function render(files: ReadonlyArray<File>) {
+@@ -133,6 +141,16 @@ export function render(files: ReadonlyArray<File>) {
    return files.map((file) => `Instructions from: ${file.path}\n${file.content}`).join("\n\n")
  }
  
@@ -294,16 +294,16 @@ index 962aab7..06001ba 100644
  export function join(rendered: ReadonlyArray<Rendered>) {
    return render(rendered.map((part) => part.text))
 diff --git a/packages/core/src/machine/instructions.ts b/packages/core/src/machine/instructions.ts
-index a5c443c..3205863 100644
+index 9166ced..b196043 100644
 --- a/packages/core/src/machine/instructions.ts
 +++ b/packages/core/src/machine/instructions.ts
-@@ -46,6 +46,8 @@ const layer = Layer.effect(
-         return Instructions.make<ReadonlyArray<string>>({
-           key: Instructions.Key.make("core/machines"),
-           codec: Schema.toCodecJson(Schema.Array(Schema.String)),
+@@ -89,6 +89,8 @@ const layer = Layer.effect(
+           // v2: the stored value went from names to entries, and an old one does not decode as the new.
+           key: Instructions.Key.make("core/machines/v2"),
+           codec: Schema.toCodecJson(Schema.Array(Entry)),
 +          // SOLUCODE: the person's paired machines.
 +          scope: "person",
-           read: Effect.succeed((yield* flags.enabled("machines")) && names.length > 0 ? names : Instructions.removed),
+           read: Effect.succeed(entries.length > 0 ? entries : Instructions.removed),
            render: {
              initial: render,
 diff --git a/packages/core/src/mcp/instructions.ts b/packages/core/src/mcp/instructions.ts
@@ -320,7 +320,7 @@ index 0c5733c..5228e7b 100644
              render: {
                initial: render,
 diff --git a/packages/core/src/session/context.ts b/packages/core/src/session/context.ts
-index fbdb38b..4055c46 100644
+index cbc0bd6..e86a9ed 100644
 --- a/packages/core/src/session/context.ts
 +++ b/packages/core/src/session/context.ts
 @@ -3,6 +3,8 @@ export * as SessionContext from "./context.js"
@@ -331,9 +331,9 @@ index fbdb38b..4055c46 100644
 +import { FSUtil } from "@opencode/util/fs-util"
  import { Agent } from "../agent.js"
  import type { SessionRequestKind } from "@opencode/plugin/effect/session"
- import { CodeModeApi } from "../codemode/api.js"
-@@ -190,12 +192,13 @@ const layer = Layer.effect(
-         }),
+ import { CodeModeAgents } from "../codemode/agents.js"
+@@ -194,12 +196,13 @@ const layer = Layer.effect(
+         tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
        })
        const cwd = yield* sessionCwd.current(session.id)
 +      const inProject = projectFile(location)
@@ -348,7 +348,7 @@ index fbdb38b..4055c46 100644
            references: referenceInstructions.load(),
            mcp: mcpInstructions.load(tools),
            machines: machineInstructions.load(),
-@@ -206,22 +209,11 @@ const layer = Layer.effect(
+@@ -210,26 +213,15 @@ const layer = Layer.effect(
        return {
          session,
          agent: { ...agent, info: agent.info },
@@ -357,6 +357,14 @@ index fbdb38b..4055c46 100644
 -        // the date and environment, which vary by day and directory.
 -        instructions: Instructions.combine([
 -          CodeModeInstructions.make(tools.codeModeCatalog),
+-          CodeModeAgents.instructions(
++        instructions: ordered({
++          ...loaded,
++          codemode: CodeModeInstructions.make(tools.codeModeCatalog),
++          codemodeAgents: CodeModeAgents.instructions(
+             codeModeAgents && tools.codeModeCatalog !== undefined,
+             !Permission.Policy.isActionDenied(policy, "subagent"),
+           ),
 -          loaded.mcp,
 -          loaded.references,
 -          loaded.skills,
@@ -368,15 +376,12 @@ index fbdb38b..4055c46 100644
 -          // Last: it changes whenever the user switches agents, so the sources above stay cached.
 -          AgentInstructions.make(agent.info),
 -        ]),
-+        instructions: ordered({
-+          ...loaded,
-+          codemode: CodeModeInstructions.make(tools.codeModeCatalog),
 +          agent: AgentInstructions.make(agent.info),
 +        }),
          tools,
        }
      })
-@@ -248,6 +240,43 @@ const layer = Layer.effect(
+@@ -256,6 +248,45 @@ const layer = Layer.effect(
    }),
  )
  
@@ -394,6 +399,7 @@ index fbdb38b..4055c46 100644
 +export const ordered = (sources: {
 +  readonly builtins: Instructions.List
 +  readonly codemode: Instructions.List
++  readonly codemodeAgents: Instructions.List
 +  readonly mcp: Instructions.List
 +  readonly machines: Instructions.List
 +  readonly discovery: Instructions.List
@@ -405,6 +411,7 @@ index fbdb38b..4055c46 100644
 +}) =>
 +  Instructions.combine([
 +    sources.codemode,
++    sources.codemodeAgents,
 +    sources.builtins,
 +    sources.mcp,
 +    sources.machines,
@@ -421,10 +428,10 @@ index fbdb38b..4055c46 100644
  const MINIMAL_REASONING_VARIANTS = ["none", "minimal", "low"].map((id) => Model.VariantID.make(id))
  
 diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
-index 2ee6c11..8be0bb4 100644
+index d7c0875..0c4b56b 100644
 --- a/packages/core/src/session/model-request.ts
 +++ b/packages/core/src/session/model-request.ts
-@@ -112,6 +112,13 @@ export const baseTranscript = (input: {
+@@ -113,6 +113,13 @@ export const baseTranscript = (input: {
    readonly messages: ReadonlyArray<SessionMessage.Info>
  }) => {
    const providerMetadataKey = input.model.model.route.providerMetadataKey ?? input.model.model.provider
@@ -438,7 +445,7 @@ index 2ee6c11..8be0bb4 100644
    return {
      providerMetadataKey,
      system: [
-@@ -120,10 +127,8 @@ export const baseTranscript = (input: {
+@@ -121,10 +128,8 @@ export const baseTranscript = (input: {
            ? input.agent.system
            : SessionSystemPrompt.make(input.tools.definitions.map((tool) => tool.name)),
        ),
@@ -541,10 +548,10 @@ index 0743670..909cd91 100644
          })
        }),
 diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
-index cb86d5b..04a4dfe 100644
+index 0f3c7f6..c6858d8 100644
 --- a/packages/core/test/session-runner.test.ts
 +++ b/packages/core/test/session-runner.test.ts
-@@ -2434,9 +2434,10 @@ describe("SessionRunnerLLM", () => {
+@@ -2419,9 +2419,10 @@ describe("SessionRunnerLLM", () => {
      })
      yield* s.runPrompt("Second")
  
@@ -557,7 +564,7 @@ index cb86d5b..04a4dfe 100644
      ])
      expect(systemTexts(s.requests[1])).toContainEqual(expect.stringContaining("Reviewer skills"))
    })
-@@ -2457,8 +2458,9 @@ describe("SessionRunnerLLM", () => {
+@@ -2442,8 +2443,9 @@ describe("SessionRunnerLLM", () => {
      })
      yield* s.runPrompt("First")
  
@@ -570,10 +577,10 @@ index cb86d5b..04a4dfe 100644
  
 diff --git a/packages/core/test/solucode-cache.test.ts b/packages/core/test/solucode-cache.test.ts
 new file mode 100644
-index 0000000..2b80b97
+index 0000000..ea5a866
 --- /dev/null
 +++ b/packages/core/test/solucode-cache.test.ts
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,218 @@
 +import os from "os"
 +import path from "path"
 +import { describe, expect } from "bun:test"
@@ -667,6 +674,7 @@ index 0000000..2b80b97
 +    const list = SessionContext.ordered({
 +      builtins: yield* builtins.load(),
 +      codemode: Instructions.empty,
++      codemodeAgents: Instructions.empty,
 +      mcp: Instructions.empty,
 +      machines: Instructions.empty,
 +      discovery: yield* discovery.load({ inProject }),

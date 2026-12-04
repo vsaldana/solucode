@@ -1,5 +1,5 @@
 diff --git a/packages/cli/src/commands/commands.ts b/packages/cli/src/commands/commands.ts
-index aeb0cf1..c090d3e 100644
+index dd49891..2831385 100644
 --- a/packages/cli/src/commands/commands.ts
 +++ b/packages/cli/src/commands/commands.ts
 @@ -121,7 +121,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
@@ -11,7 +11,7 @@ index aeb0cf1..c090d3e 100644
        params: {
          login: Flag.Boolean("login").pipe(
            Flag.withDescription("Run auth login instead of starting the server"),
-@@ -591,7 +591,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
+@@ -612,7 +612,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
        ],
      }),
      Spec.make("pair", {
@@ -20,7 +20,7 @@ index aeb0cf1..c090d3e 100644
        params: {
          url: serverURLFlag("Use an external HTTP(S) server URL in pairing links"),
          remote: Flag.Boolean("remote").pipe(
-@@ -610,7 +610,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
+@@ -631,7 +631,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
        },
      }),
      Spec.make("serve", {
@@ -285,7 +285,7 @@ index 5e1337a..128462c 100644
        mode: input.service ? "service" : input.stdio ? "stdio" : "default",
        hostname: Option.getOrUndefined(input.hostname),
 diff --git a/packages/cli/src/server-process.ts b/packages/cli/src/server-process.ts
-index 912a60c..20f7dd2 100644
+index e8c8c9a..1dbc045 100644
 --- a/packages/cli/src/server-process.ts
 +++ b/packages/cli/src/server-process.ts
 @@ -10,14 +10,12 @@ import { randomBytes, randomUUID } from "node:crypto"
@@ -313,7 +313,7 @@ index 912a60c..20f7dd2 100644
        const launch = start(
          {
            app: {
-@@ -165,8 +161,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
+@@ -170,8 +166,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
                    })
                  }),
              },
@@ -323,11 +323,11 @@ index 912a60c..20f7dd2 100644
        )
        const server = yield* launch.pipe(
          Effect.catch((error) => {
-@@ -194,23 +189,6 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
+@@ -199,23 +194,6 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
          }),
        )
        if (server === undefined) return
--      if (serviceOptions !== undefined && config.remote !== undefined && NetAddress.isInetAddress(server.address)) {
+-      if (registrationFile !== undefined && config.remote !== undefined && NetAddress.isInetAddress(server.address)) {
 -        const bound = NetAddress.formatIp(server.address.address)
 -        // A wildcard bind also listens on loopback, which is all the tunnel needs to reach.
 -        const target =
@@ -348,10 +348,10 @@ index 912a60c..20f7dd2 100644
        console.log(options.mode === "stdio" ? JSON.stringify({ url }) : `server listening on ${url}`)
        if (foreground && !environmentPassword) console.log(`server password ${password}`)
 diff --git a/packages/cli/src/services/service-config.ts b/packages/cli/src/services/service-config.ts
-index 483db31..8c2c284 100644
+index a90ac28..3a7cf51 100644
 --- a/packages/cli/src/services/service-config.ts
 +++ b/packages/cli/src/services/service-config.ts
-@@ -6,7 +6,7 @@ import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
+@@ -6,7 +6,7 @@ import { Effect, FileSystem, Option, Result, Schedule, Schema } from "effect"
  import { randomBytes } from "crypto"
  import path from "path"
  import { selfCommand } from "../util/process"
@@ -360,18 +360,20 @@ index 483db31..8c2c284 100644
  
  // The CLI's service configuration file, plus the Service.EnsureOptions binding that
  // points the client package's service operations at this CLI: which
-@@ -260,13 +260,8 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
+@@ -271,14 +271,8 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
      }
      case "remote": {
        if (value !== "true" && value !== "false") throw new Error("Remote must be true or false")
+-      const stopOptions = yield* options()
 -      // A tunnel that cannot be created leaves remote access off instead of a service that keeps retrying.
 -      if (value === "true") yield* RemoteTunnel.ensure()
-+      if (value === "true") throw new Error(SolucodeWeb.message)
-       yield* Service.stop(yield* options())
+-      yield* Service.stop(stopOptions)
 -      if (value === "true") {
 -        yield* remote()
 -        return
 -      }
++      if (value === "true") throw new Error(SolucodeWeb.message)
++      yield* Service.stop(yield* options())
        yield* disableRemote()
        return
      }
@@ -691,28 +693,28 @@ index 0000000..39343c9
 +  )
 +})
 diff --git a/packages/core/src/generate.ts b/packages/core/src/generate.ts
-index 1f5cd1c..928e607 100644
+index b5498f4..64a8a97 100644
 --- a/packages/core/src/generate.ts
 +++ b/packages/core/src/generate.ts
-@@ -25,7 +25,9 @@ import { Context, Effect, Layer, Schema, Stream } from "effect"
+@@ -23,7 +23,9 @@ import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
  import { RequestExecutor } from "@opencode/ai/route"
  import { makeLocationNode } from "@opencode/util/effect/app-node"
- import { llmClient, requestExecutor } from "./effect/app-node-platform.js"
+ import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
 +import { App } from "./app.js"
  import { Integration } from "./integration.js"
 +import { SolucodeMark } from "./solucode-mark.js"
  import { ModelResolver } from "./model-resolver.js"
  import { Model } from "./model.js"
  import { ModelRetry } from "./model-retry.js"
-@@ -141,6 +143,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ge
+@@ -138,6 +140,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ge
  export const layer = Layer.effect(
    Service,
    Effect.gen(function* () {
 +    const app = yield* App.Service
-     const llm = yield* LLMClient.Service
+     const llm = yield* AI.Service
      const resolver = yield* ModelResolver.Service
      const models = yield* Model.Service
-@@ -173,6 +176,7 @@ export const layer = Layer.effect(
+@@ -150,6 +153,7 @@ export const layer = Layer.effect(
        if (!resolved && input.model) return yield* missing(input.model, "chat")
        if (!resolved)
          return yield* new UnavailableError({ message: "No model specified and no supported model is available" })
@@ -720,28 +722,28 @@ index 1f5cd1c..928e607 100644
        const response = yield* llm
          .generate(
            ai.request({
-@@ -193,6 +197,9 @@ export const layer = Layer.effect(
-               : {}),
+@@ -171,6 +175,9 @@ export const layer = Layer.effect(
              // Gateways require session attribution even for a stateless call; no Session is stored.
-             headers: {
-+              // The router admits requests by client version, so this call names its client like a session does.
-+              "User-Agent": App.useragent(app),
-+              ...mark,
-               "x-opencode-session": input.experimental?.solucodeSuggestion.sessionID ?? SessionID.create(),
-               ...(input.experimental?.solucodeSuggestion
-                 ? {
-@@ -415,5 +422,5 @@ function failureReason(tag: AIError["reason"]["_tag"], status: number | undefine
+             http: {
+               headers: {
++                // The router admits requests by client version, so this call names its client like a session does.
++                "User-Agent": App.useragent(app),
++                ...mark,
+                 "x-opencode-session": input.experimental?.solucodeSuggestion.sessionID ?? SessionID.create(),
+                 ...(input.experimental?.solucodeSuggestion
+                   ? {
+@@ -410,5 +417,5 @@ function providerError(ref: Model.Ref, error: AIError) {
  export const node = makeLocationNode({
    service: Service,
    layer,
--  deps: [ModelResolver.node, Model.node, llmClient, requestExecutor],
-+  deps: [App.node, ModelResolver.node, Model.node, llmClient, requestExecutor],
+-  deps: [ModelResolver.node, Model.node, aiClient, requestExecutor],
++  deps: [App.node, ModelResolver.node, Model.node, aiClient, requestExecutor],
  })
 diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
-index 1258fc5..2ee6c11 100644
+index 2dd2c8a..d7c0875 100644
 --- a/packages/core/src/session/model-request.ts
 +++ b/packages/core/src/session/model-request.ts
-@@ -37,6 +37,7 @@ import { App } from "../app.js"
+@@ -38,6 +38,7 @@ import { App } from "../app.js"
  import { Instructions } from "../instructions/index.js"
  import { Permission } from "../permission.js"
  import { PluginHooks } from "../plugin/hooks.js"
@@ -749,22 +751,22 @@ index 1258fc5..2ee6c11 100644
  import { QuestionTool } from "../tool/plugin/question.js"
  import { Tool } from "../tool.js"
  import { SessionAffinity } from "./affinity.js"
-@@ -317,6 +318,7 @@ export const layer = Layer.effect(
-       const generation = Object.fromEntries(entries.filter(([k]) => GENERATION_KEYS.has(k))) as GenerationOptionsFields
-       const providerOptions = Object.fromEntries(entries.filter(([k]) => !GENERATION_KEYS.has(k)))
+@@ -320,6 +321,7 @@ export const layer = Layer.effect(
+       ) as GenerationOptionsFields
+       const providerOptions = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
        const affinity = SessionAffinity.get(session)
 +      const mark = yield* Effect.promise(() => SolucodeMark.headers(model.ref.providerID))
        const base = ai.request({
          model: model.model,
-         headers: {
-@@ -329,6 +331,7 @@ export const layer = Layer.effect(
-           "x-opencode-project": session.projectID,
-           "x-opencode-session": affinity,
-           "x-opencode-client": app.name,
-+          ...mark,
+         http: {
+@@ -333,6 +335,7 @@ export const layer = Layer.effect(
+             "x-opencode-project": session.projectID,
+             "x-opencode-session": affinity,
+             "x-opencode-client": app.name,
++            ...mark,
+           },
          },
          // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
-         promptCacheKey: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
 diff --git a/packages/core/src/solucode-mark.ts b/packages/core/src/solucode-mark.ts
 new file mode 100644
 index 0000000..80f97f5
@@ -840,7 +842,7 @@ index 0000000..80f97f5
 +const shared = make()
 +export const headers = shared.headers
 diff --git a/packages/core/test/generate.test.ts b/packages/core/test/generate.test.ts
-index 555c101..b2fa215 100644
+index 6fe25a9..ef50869 100644
 --- a/packages/core/test/generate.test.ts
 +++ b/packages/core/test/generate.test.ts
 @@ -16,6 +16,7 @@ import { OpenAIChat } from "@opencode/ai/protocols"
@@ -851,7 +853,7 @@ index 555c101..b2fa215 100644
  import { Generate } from "@opencode/core/generate"
  import { Integration } from "@opencode/core/integration"
  import { IntegrationConnection } from "@opencode/core/integration/connection"
-@@ -83,7 +84,8 @@ const aisdk = Layer.mock(AISDK.Service, {
+@@ -82,7 +83,8 @@ const aisdk = Layer.mock(AISDK.Service, {
  const client = TestLLM.testLayer({ fallback: TestLLM.text("OK", "generate") })
  
  const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
@@ -861,15 +863,15 @@ index 555c101..b2fa215 100644
  const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, client, generateDeps))))
  const resolverIt = testEffect(resolver)
  const retryIt = testEffect(
-@@ -106,6 +108,7 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
+@@ -105,6 +107,7 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
      expect(request.maxTokens).toBe(128)
      expect(request.tools).toEqual([])
-     expect(request.headers).toMatchObject({
+     expect(request.http?.headers).toMatchObject({
 +      "User-Agent": "opencode/latest/2.4.2-solucode.11/cli",
        "x-opencode-session": "ses_suggestion",
        "x-opencode-session-id": "ses_suggestion",
        "x-solucode-purpose": "prompt-suggestion",
-@@ -293,7 +296,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
+@@ -292,7 +295,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
            }),
          ).toBe("OK")
        }
@@ -878,15 +880,17 @@ index 555c101..b2fa215 100644
      expect(sessions).toHaveLength(2)
      expect(sessions[0]).toStartWith("ses_")
      expect(sessions[1]).not.toBe(sessions[0])
-@@ -467,7 +470,7 @@ describe("image and decision generation", () => {
-     Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, npm, aisdk)),
+@@ -466,7 +469,9 @@ describe("image and decision generation", () => {
    )
    const mediaIt = testEffect(
--    Generate.layer.pipe(Layer.provide(Layer.mergeAll(mediaResolver, client, mediaModels, executor))),
-+    Generate.layer.pipe(Layer.provide(Layer.mergeAll(mediaResolver, client, mediaModels, executor, app))),
+     Generate.layer.pipe(
+-      Layer.provide(Layer.mergeAll(mediaResolver, AI.layer.pipe(Layer.provide(executor)), mediaModels, executor)),
++      Layer.provide(
++        Layer.mergeAll(mediaResolver, AI.layer.pipe(Layer.provide(executor)), mediaModels, executor, app),
++      ),
+     ),
    )
    const ref = (providerID: string, id: string, variant?: string) =>
-     Ref.make({
 diff --git a/packages/core/test/solucode-mark.test.ts b/packages/core/test/solucode-mark.test.ts
 new file mode 100644
 index 0000000..ad5d8c7
@@ -959,7 +963,7 @@ index 0000000..ad5d8c7
 +  })
 +})
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index 4d67be0..94869ea 100644
+index ce6c4dd..ac2e193 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
 @@ -70,7 +70,6 @@ import { DialogUsage } from "./component/usage"
@@ -978,7 +982,7 @@ index 4d67be0..94869ea 100644
    "service.restart",
    "location.reload",
    "opencode.debug",
-@@ -1110,15 +1108,6 @@ function App() {
+@@ -1109,15 +1107,6 @@ function App() {
              },
            ]
          : []),

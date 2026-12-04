@@ -30,32 +30,26 @@ index 787e805..4a4627c 100644
 +- A read-only search or listing command (such as Get-ChildItem, Select-String, rg, grep, find or ls) still running at its timeout is stopped, even in the background. If a search was stopped, do not rerun it as it is, widen it or run it in the background: narrow it to one specific folder or a smaller depth.
 +- Before a shell command that may take more than a few seconds, tell the user in one short line what it does.
 diff --git a/packages/core/src/shell.ts b/packages/core/src/shell.ts
-index 6f853a0..c0872df 100644
+index 153da59..b1a2de6 100644
 --- a/packages/core/src/shell.ts
 +++ b/packages/core/src/shell.ts
-@@ -67,8 +67,10 @@ export type ToolCall = typeof ToolCall.Type
- type CreateInput = Shell.CreateInput & {
+@@ -70,6 +70,8 @@ type CreateInput = Shell.CreateInput & {
    shell?: string
    toolCall?: ToolCall
--  // A call waits on the command. A server that takes the command over moves it to the background, which clears
--  // its timeout, so its deadline is not kept for a restart.
-+  // A call waits on the command and moves it to the background at the call's own timeout. A server that takes the
-+  // command over moves it to the background too, which clears its timeout, so its deadline is not kept for a restart.
+   // A call waits on the command; a restart moves it to the background and drops its timeout deadline.
 +  // SOLUCODE: a call that waits on a search leaves this unset. The search's own timeout stops it, so its deadline is
 +  // kept, and the next server stops it then.
    waited?: boolean
    // Where the working directory lives, and so where the command runs. The Location's own environment when unset.
    environment?: Environment.Interface
-@@ -114,7 +116,8 @@ type Run = {
+@@ -106,6 +108,7 @@ type Run = {
    info: Info
    process: CommandProcess
    toolCall?: ToolCall
--  // When a restart should stop it. Unset while a call waits on it: that call's timeout dies with this server.
-+  // When a restart should stop it. Unset while a call waits to move it to the background at its timeout: that call's
-+  // timeout dies with this server. SOLUCODE: a search a call waits on keeps it.
++  // SOLUCODE: a search a call waits on keeps it, so a restart still stops the search at its timeout.
    timeoutDeadline?: number
    stopReason?: StopReason
-   // From the exit: newlines in the file, and why the host stopped writing it early.
+   killed?: string
 diff --git a/packages/core/src/shell/scan.ts b/packages/core/src/shell/scan.ts
 index d930faa..cbb2631 100644
 --- a/packages/core/src/shell/scan.ts
@@ -438,10 +432,10 @@ index 0000000..63b3275
 +  }
 +}
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index ccccf26..01babd4 100644
+index a5c2878..6501ce0 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
-@@ -24,9 +24,12 @@ import { Shell } from "../../shell.js"
+@@ -23,9 +23,12 @@ import { Shell } from "../../shell.js"
  import { ShellPermissions } from "../../shell/permissions.js"
  import { ShellSelect } from "../../shell/select.js"
  import { ShellResult } from "../../shell/result.js"
@@ -452,31 +446,26 @@ index ccccf26..01babd4 100644
 +// SOLUCODE: this is also the most a foreground command waits and the most a search runs, whatever the model asks for,
 +// so the model gets control back instead of leaving the user minutes without anything new on screen.
  export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
- const CODE_MODE_TIMEOUT_MS = 10 * 60 * 1_000
  // How long a call the user interrupted waits for its stopped command to exit before settling with the output so far.
-@@ -50,24 +53,34 @@ const description = (shell?: string, codeMode = false) =>
-     "Prefer dedicated tools over shell commands when possible.",
-     "When output is large, the full result is saved to a file and a truncated preview is returned.",
-     "Rely on automatic truncation unless filtering the output is more useful.",
--    "Commands still running after their timeout move to the background.",
-+    // SOLUCODE: outside Code Mode a search is stopped at its timeout instead.
-+    codeMode
-+      ? "Commands still running after their timeout move to the background."
-+      : "A read-only search or listing still running after its timeout is stopped, even in the background, and you get the output it printed until then. Any other foreground command moves to the background.",
-     // Code Mode has no background parameter.
-     ...(codeMode ? [] : ["Background commands return immediately, and you will be notified when they complete."]),
+ const INTERRUPT_WAIT = "500 millis"
+@@ -52,21 +55,31 @@ const description = (shell?: string, codeMode = false) =>
+     ...(codeMode
+       ? ["Commands run until they exit."]
+       : [
+-          "Commands still running after their timeout move to the background.",
++          // SOLUCODE: a search is stopped at its timeout instead of moving to the background.
++          "A read-only search or listing still running after its timeout is stopped, even in the background, and you get the output it printed until then. Any other foreground command moves to the background.",
+           "Background commands return immediately, and you will be notified when they complete.",
+         ]),
      "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
    ].join(" ")
  
--const timeoutInput = (foreground: number) =>
-+const timeoutInput = (foreground: number, capped = false) =>
-   Schema.optionalKey(NonNegativeInt).annotate({
--    description: `Optional timeout in milliseconds (default ${foreground}). When it expires, a foreground command moves to the background and a background command is stopped.`,
-+    description: capped
-+      ? `Optional timeout in milliseconds. A value below 1000 is read as seconds: 30 means 30 seconds. The default is ${foreground}, which is also the most a foreground command waits and the most a search runs. When it expires, a read-only search or listing (such as Get-ChildItem, Select-String, rg, grep, find or ls) is stopped, even with background: true, and you get the output it printed until then. Any other foreground command moves to the background and keeps running, and a background command is stopped. The timeout does not make a broad search acceptable: search one specific folder with a limited depth.`
-+      : `Optional timeout in milliseconds (default ${foreground}). When it expires, a foreground command moves to the background and a background command is stopped.`,
-   })
- 
++// SOLUCODE: the timeout's description, with the cap, the seconds and the search that its timeout stops.
++const timeoutInput = (foreground: number) =>
++  Schema.optionalKey(NonNegativeInt).annotate({
++    description: `Optional timeout in milliseconds. A value below 1000 is read as seconds: 30 means 30 seconds. The default is ${foreground}, which is also the most a foreground command waits and the most a search runs. When it expires, a read-only search or listing (such as Get-ChildItem, Select-String, rg, grep, find or ls) is stopped, even with background: true, and you get the output it printed until then. Any other foreground command moves to the background and keeps running, and a background command is stopped. The timeout does not make a broad search acceptable: search one specific folder with a limited depth.`,
++  })
++
 +// SOLUCODE: what the model gets for a search stopped at its timeout. It replaces ShellResult's notice, whose advice to
 +// rerun with a larger timeout the cap no longer allows.
 +const stoppedNotice = (timeout: number) =>
@@ -488,12 +477,14 @@ index ccccf26..01babd4 100644
      description:
        "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
    }),
--  timeout: timeoutInput(DEFAULT_TIMEOUT_MS),
-+  timeout: timeoutInput(DEFAULT_TIMEOUT_MS, true),
+-  timeout: Schema.optionalKey(NonNegativeInt).annotate({
+-    description: `Optional timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}). When it expires, a foreground command moves to the background and a background command is stopped.`,
+-  }),
++  timeout: timeoutInput(DEFAULT_TIMEOUT_MS),
    background: Schema.optionalKey(Schema.Boolean).annotate({
      description:
        "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
-@@ -114,18 +127,24 @@ type Output = ReturnType<typeof ShellResult.output> & {
+@@ -110,18 +123,24 @@ type Output = ReturnType<typeof ShellResult.output> & {
    pid?: number
  }
  
@@ -522,7 +513,7 @@ index ccccf26..01babd4 100644
        type: "text" as const,
        text,
      })),
-@@ -221,6 +240,8 @@ const startJob = Effect.fnUntraced(function* (
+@@ -230,6 +249,8 @@ const startJob = Effect.fnUntraced(function* (
      readonly background?: boolean
      readonly notificationID?: SessionMessage.ID
      readonly timeout?: () => number
@@ -531,7 +522,7 @@ index ccccf26..01babd4 100644
    },
  ) {
    const info = input.info
-@@ -241,7 +262,7 @@ const startJob = Effect.fnUntraced(function* (
+@@ -250,7 +271,7 @@ const startJob = Effect.fnUntraced(function* (
      background: input.background,
      run: finished(shell, info).pipe(
        Effect.tap((output) => Deferred.succeed(settled, output)),
@@ -540,29 +531,24 @@ index ccccf26..01babd4 100644
        // Interrupting the job (its registry closing) stops the command too, unless the server is handing its daemon
        // over: then the command keeps running for the next server.
        Effect.onInterrupt(() =>
-@@ -434,10 +455,28 @@ export const Plugin = {
-           execute: (input, context) => {
-             // Code Mode input has no background parameter.
-             const background = "background" in input && input.background === true
+@@ -459,10 +480,23 @@ export const Plugin = {
+             // the script's own timeout moves the script, with the command, to the background. An automation's has no one
+             // to move it to, so it runs until it exits or the automation's time limit stops the program.
+             const stops = background || context.codemode === true
 +            // SOLUCODE: a direct call is one the model makes itself, outside Code Mode and automations. There a timeout
 +            // below 1000 is read as seconds: a model that asks for 30 means 30 seconds, and 30 ms stopped the command
 +            // before PowerShell started.
 +            const direct = !context.codemode && context.automation === undefined
-+            const requested =
-+              direct && input.timeout !== undefined && input.timeout > 0 && input.timeout < 1_000
-+                ? input.timeout * 1_000
-+                : input.timeout
-             // A foreground timeout of 0 falls back to the default, so a call can't block until the command exits.
--            const foreground = input.timeout || (context.codemode ? CODE_MODE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
--            const timeout = background ? (input.timeout ?? 0) : foreground
++            const asked = "timeout" in input ? input.timeout : undefined
++            const requested = direct && asked !== undefined && asked > 0 && asked < 1_000 ? asked * 1_000 : asked
+             // A direct call's foreground timeout of 0 falls back to the default, so it can't block until the command exits.
+-            const requested = "timeout" in input ? input.timeout : undefined
+-            const timeout = stops ? (requested ?? 0) : requested || DEFAULT_TIMEOUT_MS
 -            let finalTimeout = timeout
-+            // SOLUCODE: outside Code Mode a longer foreground timeout is capped at the default. The schema has no
-+            // maximum, so a model that asks for more is not rejected: its command just moves to the background, or is
-+            // stopped if it is a search, sooner.
-+            const foreground = context.codemode
-+              ? requested || CODE_MODE_TIMEOUT_MS
-+              : Math.min(requested || DEFAULT_TIMEOUT_MS, DEFAULT_TIMEOUT_MS)
-+            let finalTimeout = background ? (requested ?? 0) : foreground
++            // SOLUCODE: a longer foreground timeout is capped at the default. The schema has no maximum, so a model that
++            // asks for more is not rejected: its command just moves to the background, or is stopped if it is a search,
++            // sooner.
++            let finalTimeout = stops ? (requested ?? 0) : Math.min(requested || DEFAULT_TIMEOUT_MS, DEFAULT_TIMEOUT_MS)
 +            // SOLUCODE: whether a direct call runs a read-only search or listing, once its shell is known. Its timeout
 +            // stops it, in the foreground or not, and the call returns what it printed. A search that moved to the
 +            // background kept walking the disk while the model started another one beside it. Anything else, such as
@@ -572,18 +558,18 @@ index ccccf26..01babd4 100644
              // Uninterruptible from spawning to blocking, so an interrupt cannot orphan a started command.
              return Effect.uninterruptibleMask((restore) =>
                Effect.gen(function* () {
-@@ -457,10 +496,6 @@ export const Plugin = {
+@@ -482,10 +516,6 @@ export const Plugin = {
                      Effect.fail(new ToolFailure({ message: "Command interrupted by the user before it started." })),
                    ),
                  )
 -                // An automation's code has nobody to hear how a backgrounded command ends. There a timeout stops the
 -                // command and fails the call, and the command gets no job the session could move to the background or
 -                // be told about.
--                const timeoutBackgrounds = !background && context.automation === undefined
+-                const timeoutBackgrounds = !stops && context.automation === undefined
                  return yield* Effect.gen(function* () {
                    const workingDirectory = yield* currentWorkingDirectory
                    // The same default `Shell.create` gives the hooks, so `prepare` can tell whether one moved it.
-@@ -475,6 +510,17 @@ export const Plugin = {
+@@ -500,6 +530,17 @@ export const Plugin = {
                        stoppedBeforeStart,
                      ),
                    )
@@ -597,24 +583,28 @@ index ccccf26..01babd4 100644
 +                  // command and fails the call, and the command gets no job the session could move to the background or
 +                  // be told about.
 +                  // SOLUCODE: nor does a search's: its timeout stops it.
-+                  const timeoutBackgrounds = !background && context.automation === undefined && !search
++                  const timeoutBackgrounds = !stops && context.automation === undefined && !search
                    const info = yield* shell.create(
                      {
                        command: input.command,
-@@ -483,9 +529,11 @@ export const Plugin = {
+@@ -508,13 +549,15 @@ export const Plugin = {
                        // hooks run. A hook may move the directory; today that cannot change the environment.
                        environment: target.environment,
                        timeout,
 -                      shell: yield* compatibleShell,
 +                      shell: program,
                        // The call in the transcript that started the command, so clients can tell whose it is.
-                       metadata: { sessionID: context.sessionID, callID: (yield* CodeModeTool.Parent) ?? context.id },
+                       metadata: {
+                         sessionID: context.sessionID,
+                         callID: (yield* CodeModeTool.Parent) ?? context.id,
+                         ...(background ? { background: true } : {}),
+                       },
 +                      // SOLUCODE: a search keeps its deadline, so a server that takes it over after a restart still
 +                      // stops it then.
                        waited: timeoutBackgrounds,
                        toolCall: {
                          sessionID: context.sessionID,
-@@ -522,6 +570,7 @@ export const Plugin = {
+@@ -551,6 +594,7 @@ export const Plugin = {
                      sessionID: context.sessionID,
                      info,
                      timeout: () => finalTimeout,
@@ -622,18 +612,15 @@ index ccccf26..01babd4 100644
                    })
                    // Stopped while the command was starting: stop it now.
                    if (yield* Deferred.isDone(stopped)) return yield* cancelled(info, job.id)
-@@ -533,8 +582,9 @@ export const Plugin = {
+@@ -562,6 +606,7 @@ export const Plugin = {
                    }
  
                    const waiting = jobs.block({ id: job.id, sessionID: context.sessionID })
 +                  // SOLUCODE: a search needs no wait of its own: the shell stops it at its timeout.
                    const blocked =
--                    finalTimeout > 0
-+                    timeoutBackgrounds && finalTimeout > 0
+                     timeoutBackgrounds && finalTimeout > 0
                        ? waiting.pipe(
-                           Effect.timeoutOption(finalTimeout),
-                           Effect.flatMap((result) =>
-@@ -566,9 +616,10 @@ export const Plugin = {
+@@ -595,9 +640,10 @@ export const Plugin = {
                    if (outcome.type === "cancelled") return yield* cancelled(info, job.id)
                    const result = outcome.result
                    if (result?.type === "backgrounded") {
@@ -646,7 +633,7 @@ index ccccf26..01babd4 100644
                      yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
                      return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
                    }
-@@ -585,7 +636,7 @@ export const Plugin = {
+@@ -614,7 +660,7 @@ export const Plugin = {
                  "gen_ai.tool.call.id": context.id,
                  ...(background ? { "opencode.shell.background": true } : {}),
                }),
@@ -674,12 +661,12 @@ index 51fc691..134df34 100644
        const general = (yield* agent.get(Agent.ID.make("general")))?.permissions ?? []
        for (const rules of [permissions, general, explore?.permissions ?? []]) {
 diff --git a/packages/core/test/plugin/optimize.test.ts b/packages/core/test/plugin/optimize.test.ts
-index 7625a54..be7bc50 100644
+index c7550d3..38bfecd 100644
 --- a/packages/core/test/plugin/optimize.test.ts
 +++ b/packages/core/test/plugin/optimize.test.ts
-@@ -112,6 +112,10 @@ describe("OptimizePlugin", () => {
+@@ -111,6 +111,10 @@ describe("OptimizePlugin", () => {
          ["trinity", PROMPT_TRINITY],
-         ["meta/muse-spark-1.1", PROMPT_META.replaceAll("{{MODEL_NAME}}", "Muse Spark")],
+         ["meta/muse-spark-1.1", `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, [])}`],
          ["llama-3.3", fallback],
 +        // SOLUCODE: Modelo Normal and Modelo Pro are the router aliases normal and pro. They must keep the default
 +        // prompt, which carries the rules for searching files.
@@ -882,10 +869,10 @@ index 0000000..d72e063
 +  })
 +})
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index ac6e806..fbed626 100644
+index 4b1a904..15958d9 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
-@@ -271,6 +271,15 @@ const progressOverflowCommand = (bytes: number, release: string) =>
+@@ -274,6 +274,15 @@ const progressOverflowCommand = (bytes: number, release: string) =>
    isWindows
      ? `[Console]::Out.Write(('x' * ${bytes})); while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 50 }`
      : `head -c ${bytes} /dev/zero | tr '\\0' 'x'; while [ ! -e '${release}' ]; do sleep 0.05; done`
@@ -901,7 +888,7 @@ index ac6e806..fbed626 100644
  
  const withSession = <A, E, R>(directory: string, body: (registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
    Effect.gen(function* () {
-@@ -1483,6 +1492,8 @@ describe("ShellTool", () => {
+@@ -1568,6 +1577,8 @@ describe("ShellTool", () => {
      { timeout: 15_000 },
    )
  
@@ -910,7 +897,7 @@ index ac6e806..fbed626 100644
    it.live("moves a foreground timeout to the background and delivers its original process result once", () =>
      withTempDir((tmp) => {
        reset()
-@@ -1497,7 +1508,7 @@ describe("ShellTool", () => {
+@@ -1582,7 +1593,7 @@ describe("ShellTool", () => {
            )
            const result = yield* executeTool(
              registry,
@@ -919,7 +906,7 @@ index ac6e806..fbed626 100644
            )
            const id = ID.make(String(result.metadata?.shellID))
            const shell = yield* Shell.Service
-@@ -1518,11 +1529,11 @@ describe("ShellTool", () => {
+@@ -1603,11 +1614,11 @@ describe("ShellTool", () => {
              output: expect.any(String),
              wallTimeSeconds: expect.any(Number),
            })
@@ -933,7 +920,7 @@ index ac6e806..fbed626 100644
            })
            expect(info.status).toBe("running")
            expect((yield* shell.list()).map((item) => item.id)).toEqual([id])
-@@ -1565,6 +1576,7 @@ describe("ShellTool", () => {
+@@ -1650,6 +1661,7 @@ describe("ShellTool", () => {
      }),
    )
  
@@ -941,7 +928,7 @@ index ac6e806..fbed626 100644
    it.live("preserves a timeout-promoted command's eventual failure", () =>
      withTempDir((tmp) => {
        reset()
-@@ -1578,7 +1590,7 @@ describe("ShellTool", () => {
+@@ -1663,7 +1675,7 @@ describe("ShellTool", () => {
            )
            const result = yield* executeTool(
              registry,
@@ -950,7 +937,7 @@ index ac6e806..fbed626 100644
            )
            const id = ID.make(String(result.metadata?.shellID))
            yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
-@@ -1622,6 +1634,346 @@ describe("ShellTool", () => {
+@@ -1707,6 +1719,346 @@ describe("ShellTool", () => {
      }),
    )
  
@@ -1297,7 +1284,7 @@ index ac6e806..fbed626 100644
    it.live("still cancels a timeout-promoted shell through its existing job handle", () =>
      withTempDir((tmp) => {
        reset()
-@@ -1629,7 +1981,7 @@ describe("ShellTool", () => {
+@@ -1714,7 +2066,7 @@ describe("ShellTool", () => {
          Effect.gen(function* () {
            const result = yield* executeTool(
              registry,
@@ -1306,7 +1293,7 @@ index ac6e806..fbed626 100644
            )
            const id = ID.make(String(result.metadata?.shellID))
            const shell = yield* Shell.Service
-@@ -1985,7 +2337,8 @@ describe("ShellTool", () => {
+@@ -2133,7 +2485,8 @@ describe("ShellTool", () => {
              Stream.runHead,
              Effect.forkScoped({ startImmediately: true }),
            )
@@ -1316,7 +1303,7 @@ index ac6e806..fbed626 100644
            const shellID = typeof settled.metadata?.shellID === "string" ? settled.metadata.shellID : undefined
            expect(settled.metadata).toMatchObject({ truncated: false })
            expect(shellID).toStartWith("sh_")
-@@ -2016,7 +2369,7 @@ describe("ShellTool", () => {
+@@ -2164,7 +2517,7 @@ describe("ShellTool", () => {
            expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
              text: expect.stringMatching(
                new RegExp(
@@ -1325,7 +1312,7 @@ index ac6e806..fbed626 100644
                ),
              ),
              description: idleCommand,
-@@ -2124,16 +2477,17 @@ describe("ShellTool", () => {
+@@ -2272,16 +2625,17 @@ describe("ShellTool", () => {
              yield* shell.timeout(timedShellID, 50)
              expect((yield* shell.wait(timedShellID)).status).toBe("timeout")
  
@@ -1345,7 +1332,7 @@ index ac6e806..fbed626 100644
              expect((yield* shell.get(clearedShellID)).status).toBe("running")
              yield* shell.remove(clearedShellID)
            }),
-@@ -2606,6 +2960,27 @@ describe("ShellTool stopped", () => {
+@@ -2754,6 +3108,27 @@ describe("ShellTool stopped", () => {
      }),
    )
  

@@ -1,34 +1,8 @@
---- a/packages/tui/src/logo.ts
-+++ b/packages/tui/src/logo.ts
-@@ -7,3 +7,25 @@
-   left: ["    ", "█▀▀▀", "█_^█", "▀▀▀▀"],
-   right: ["    ", "█▀▀█", "█__█", "▀▀▀▀"],
- }
-+
-+// Arte de marca: sigma blanco sobre el círculo turquesa, en medios bloques de terminal.
-+const sigma = [
-+  "  ccccc  ",
-+  " cwwwwwc ",
-+  "ccwwccccc",
-+  "ccccwwccc",
-+  "ccccwwccc",
-+  "ccwwccccc",
-+  " cwwwwwc ",
-+  "  ccccc  ",
-+]
-+const coloresSigma: Record<string, string | undefined> = { c: "#00abc1", w: "#ffffff" }
-+
-+export function sigmaLine(row: number) {
-+  return Array.from(sigma[row * 2], (pixel, column) => {
-+    const bottom = sigma[row * 2 + 1][column]
-+    return pixel === " "
-+      ? { char: bottom === " " ? " " : "▄", fg: coloresSigma[bottom], bg: undefined }
-+      : { char: "▀", fg: coloresSigma[pixel], bg: coloresSigma[bottom] }
-+  })
-+}
+diff --git a/packages/tui/src/component/logo.tsx b/packages/tui/src/component/logo.tsx
+index ec3e4db..3eb30bc 100644
 --- a/packages/tui/src/component/logo.tsx
 +++ b/packages/tui/src/component/logo.tsx
-@@ -3,7 +3,27 @@
+@@ -3,7 +3,27 @@ import { For, type JSX } from "solid-js"
  import { useTerminalDimensions } from "@opentui/solid"
  import { useTheme } from "../context/theme"
  import { tint } from "../theme/color"
@@ -57,7 +31,7 @@
  
  export function Logo() {
    const theme = useTheme()
-@@ -52,27 +72,41 @@
+@@ -52,27 +72,41 @@ export function Logo() {
    return (
      <box>
        {dimensions().height < 12 ? null : dimensions().width < 22 ? (
@@ -119,6 +93,38 @@
        )}
        {dimensions().height < 12 || dimensions().width < 22 ? null : (
          <box flexDirection="row" justifyContent="flex-end">
+diff --git a/packages/tui/src/logo.ts b/packages/tui/src/logo.ts
+index 8a93770..fe3c7ee 100644
+--- a/packages/tui/src/logo.ts
++++ b/packages/tui/src/logo.ts
+@@ -7,3 +7,25 @@ export const go = {
+   left: ["    ", "█▀▀▀", "█_^█", "▀▀▀▀"],
+   right: ["    ", "█▀▀█", "█__█", "▀▀▀▀"],
+ }
++
++// Arte de marca: sigma blanco sobre el círculo turquesa, en medios bloques de terminal.
++const sigma = [
++  "  ccccc  ",
++  " cwwwwwc ",
++  "ccwwccccc",
++  "ccccwwccc",
++  "ccccwwccc",
++  "ccwwccccc",
++  " cwwwwwc ",
++  "  ccccc  ",
++]
++const coloresSigma: Record<string, string | undefined> = { c: "#00abc1", w: "#ffffff" }
++
++export function sigmaLine(row: number) {
++  return Array.from(sigma[row * 2], (pixel, column) => {
++    const bottom = sigma[row * 2 + 1][column]
++    return pixel === " "
++      ? { char: bottom === " " ? " " : "▄", fg: coloresSigma[bottom], bg: undefined }
++      : { char: "▀", fg: coloresSigma[pixel], bg: coloresSigma[bottom] }
++  })
++}
+diff --git a/packages/tui/src/util/presentation.ts b/packages/tui/src/util/presentation.ts
+index 3c3a52d..c7bd006 100644
 --- a/packages/tui/src/util/presentation.ts
 +++ b/packages/tui/src/util/presentation.ts
 @@ -1,10 +1,12 @@
@@ -135,7 +141,7 @@
    const draw = (line: string, fg: string, shadow: string, bg: string) =>
      [...line]
        .map((char) => {
-@@ -17,9 +19,17 @@
+@@ -17,9 +19,17 @@ function wordmark(pad = "") {
        .join("")
  
    return logo.left.map((line, index) => {

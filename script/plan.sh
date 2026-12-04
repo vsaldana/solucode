@@ -34,13 +34,21 @@ case "$GITHUB_EVENT_NAME" in
     ;;
   schedule)
     actual="$(tr -d '[:space:]' < VERSION)"
-    ultima="$(gh api repos/anomalyco/opencode/releases/latest -q .tag_name)"
+    # La versión estable más alta, no releases/latest: OpenCode publica arreglos de ramas viejas, y el 30-11-2026
+    # releases/latest devolvió v1.19.6 estando en 2.4.x (issue #9).
+    ultima="$(gh api 'repos/anomalyco/opencode/releases?per_page=100' \
+      -q '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' \
+      | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
     ultima="${ultima#v}"
+    if [ -z "$ultima" ]; then
+      echo "no encontré ninguna versión estable de OpenCode" >&2
+      exit 1
+    fi
     salida modo semanal
     salida version "$ultima"
     salida solucode "$ultima-solucode.1"
-    if [ "$ultima" = "$actual" ]; then
-      echo "OpenCode $ultima es la versión de SOLUCODE: no hay nada nuevo"
+    if [ "$(printf '%s\n%s\n' "$ultima" "$actual" | sort -V | tail -1)" = "$actual" ]; then
+      echo "OpenCode $ultima no es más nueva que la versión de SOLUCODE ($actual): no hay nada nuevo"
       salida compilar false
       exit 0
     fi
