@@ -65,10 +65,10 @@ index 0000000..60388fb
 + */
 +export function quotaLabels(quota: ClaudeQuota | undefined): string[] | undefined {
 +  if (!quota) return undefined
-+  if (quota.fallback) return [`Cupo Claude: sigue con Liviano${until(quota)}`, `Claude: Liviano${until(quota)}`]
-+  if (quota.pool) return ["Cupo Claude: usando la bolsa del día", "Claude: bolsa del día"]
++  if (quota.fallback) return [`Cupo: sigue con Liviano${until(quota)}`, `Cupo: Liviano${until(quota)}`]
++  if (quota.pool) return ["Cupo: usando la bolsa del día", "Cupo: bolsa del día"]
 +  const percent = quota.remaining < 1 ? "menos de 1%" : `${Math.floor(quota.remaining)}%`
-+  return [`Cupo Claude hoy: ${percent}`, `Claude: ${percent}`]
++  return [`Cupo hoy: ${percent}`, `Cupo: ${percent}`]
 +}
 +
 +export async function fetchQuota(
@@ -400,27 +400,27 @@ index 0000000..ab96788
 +
 +describe("SOLUCODE cupo de Claude: el texto", () => {
 +  test("dice cuánto queda, cuándo usa la bolsa y que sigue con Liviano al agotarse", () => {
-+    expect(label()).toEqual(["Cupo Claude hoy: 65%", "Claude: 65%"])
-+    expect(label({ restante_pct: 64.9 })?.[0]).toBe("Cupo Claude hoy: 64%")
-+    expect(label({ restante_pct: 100 })?.[0]).toBe("Cupo Claude hoy: 100%")
-+    expect(label({ restante_pct: 140 })?.[0]).toBe("Cupo Claude hoy: 100%")
-+    expect(label({ restante_pct: 0.4 })).toEqual(["Cupo Claude hoy: menos de 1%", "Claude: menos de 1%"])
++    expect(label()).toEqual(["Cupo hoy: 65%", "Cupo: 65%"])
++    expect(label({ restante_pct: 64.9 })?.[0]).toBe("Cupo hoy: 64%")
++    expect(label({ restante_pct: 100 })?.[0]).toBe("Cupo hoy: 100%")
++    expect(label({ restante_pct: 140 })?.[0]).toBe("Cupo hoy: 100%")
++    expect(label({ restante_pct: 0.4 })).toEqual(["Cupo hoy: menos de 1%", "Cupo: menos de 1%"])
 +    expect(label({ restante_pct: 0, bolsa_tomada_usd: 1.2 })).toEqual([
-+      "Cupo Claude: usando la bolsa del día",
-+      "Claude: bolsa del día",
++      "Cupo: usando la bolsa del día",
++      "Cupo: bolsa del día",
 +    ])
 +    expect(label({ restante_pct: 0, en_respaldo: true, bolsa_tomada_usd: 5 })).toEqual([
-+      "Cupo Claude: sigue con Liviano hasta mañana",
-+      "Claude: Liviano hasta mañana",
++      "Cupo: sigue con Liviano hasta mañana",
++      "Cupo: Liviano hasta mañana",
 +    ])
 +    expect(label({ en_respaldo: true, dia: "2026-12-31", renueva: "2027-01-01" })?.[0]).toBe(
-+      "Cupo Claude: sigue con Liviano hasta mañana",
++      "Cupo: sigue con Liviano hasta mañana",
 +    )
 +    expect(label({ en_respaldo: true, renueva: "2026-12-07" })?.[0]).toBe(
-+      "Cupo Claude: sigue con Liviano hasta el 07-12",
++      "Cupo: sigue con Liviano hasta el 07-12",
 +    )
 +    expect(label({ en_respaldo: true, restante_pct: undefined, renueva: undefined })?.[0]).toBe(
-+      "Cupo Claude: sigue con Liviano",
++      "Cupo: sigue con Liviano",
 +    )
 +  })
 +
@@ -433,10 +433,10 @@ index 0000000..ab96788
 +  })
 +
 +  test("toma la forma larga que cabe y, si ninguna cabe, no va", () => {
-+    const forms = ["Cupo Claude hoy: 65%", "Claude: 65%"]
-+    expect(promptQuota({ width: 80, used: 23, forms })).toBe("Cupo Claude hoy: 65%")
-+    expect(promptQuota({ width: 40, used: 23, forms })).toBe("Claude: 65%")
-+    expect(promptQuota({ width: 30, used: 23, forms })).toBeUndefined()
++    const forms = ["Cupo hoy: 65%", "Cupo: 65%"]
++    expect(promptQuota({ width: 80, used: 23, forms })).toBe("Cupo hoy: 65%")
++    expect(promptQuota({ width: 36, used: 23, forms })).toBe("Cupo: 65%")
++    expect(promptQuota({ width: 34, used: 23, forms })).toBeUndefined()
 +    expect(promptQuota({ width: 80, used: 23 })).toBeUndefined()
 +  })
 +})
@@ -739,14 +739,14 @@ index 0000000..ab96788
 +        await using setup = await createAppFixture({ width: 100, height: 30, fetch: app })
 +        await setup.ready
 +        const first = await setup.waitForFrame(
-+          (frame) => frame.includes("Demo Model") && frame.includes("Cupo Claude hoy: 65%"),
++          (frame) => frame.includes("Demo Model") && frame.includes("Cupo hoy: 65%"),
 +        )
 +        const line = row(first, "Demo Model")
-+        expect(row(first, "Cupo Claude hoy: 65%")).toBe(line)
++        expect(row(first, "Cupo hoy: 65%")).toBe(line)
 +
 +        body = uso(cupo({ restante_pct: 0, en_respaldo: true, gastado_usd: 10 }))
 +        for (let seq = 1; seq <= 3; seq++) setup.events.emit(ended(seq) as never)
-+        const out = await setup.waitForFrame((frame) => frame.includes("Cupo Claude: sigue con Liviano hasta mañana"))
++        const out = await setup.waitForFrame((frame) => frame.includes("Cupo: sigue con Liviano hasta mañana"))
 +        expect(row(out, "Demo Model")).toBe(line)
 +        expect(row(out, "sigue con Liviano")).toBe(line)
 +        expect(out).not.toContain("0%")
@@ -754,7 +754,7 @@ index 0000000..ab96788
 +
 +        body = uso()
 +        setup.events.emit(ended(4) as never)
-+        const gone = await setup.waitForFrame((frame) => frame.includes("Demo Model") && !frame.includes("Cupo Claude"))
++        const gone = await setup.waitForFrame((frame) => frame.includes("Demo Model") && !frame.includes("Cupo"))
 +        expect(row(gone, "Demo Model")).toBe(line)
 +
 +        expect(router.asked.length).toBeGreaterThanOrEqual(3)
@@ -765,8 +765,8 @@ index 0000000..ab96788
 +  })
 +
 +  test.each([
-+    [100, "Build · Demo Model Demo", "Cupo Claude hoy: 65%"],
-+    [48, "Build · Demo Model Demo", "Claude: 65%"],
++    [100, "Build · Demo Model Demo", "Cupo hoy: 65%"],
++    [48, "Build · Demo Model Demo", "Cupo: 65%"],
 +    [26, "Demo Model", undefined],
 +  ] as const)("a %i columnas el cupo no le quita espacio al modelo", async (width, model, quota) => {
 +    await withRouter(
@@ -784,8 +784,8 @@ index 0000000..ab96788
 +          .split("\n")
 +          .find((line) => line.includes("Demo Model"))
 +        expect(line).toContain(model)
-+        expect(["Cupo Claude hoy: 65%", "Claude: 65%"].find((text) => line?.includes(text))).toBe(quota)
-+        if (!quota) expect(line).not.toContain("Claude")
++        expect(["Cupo hoy: 65%", "Cupo: 65%"].find((text) => line?.includes(text))).toBe(quota)
++        if (!quota) expect(line).not.toContain("Cupo")
 +      },
 +    )
 +  })

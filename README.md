@@ -19,7 +19,7 @@ Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y la
 - carga `AGENTS.md`, `CLAUDE.md` y las skills del repo, pero no su configuración (ver «Instrucciones y skills del repo»).
 - mientras el agente trabaja, lo que se está leyendo no baja (sección Lectura estable).
 - busca primero en la carpeta de trabajo y no recorre discos ni carpetas enteras. Una búsqueda se detiene a los 120 segundos como máximo, también en el fondo, y devuelve lo que alcanzó a encontrar. Un comando que no es búsqueda pasa al fondo y termina (sección Búsquedas acotadas).
-- junto al nombre del modelo muestra cuánto le queda hoy del cupo diario de Claude. Agotado, dice que sigue con Liviano (sección Cupo diario).
+- junto al nombre del modelo muestra cuánto le queda hoy del cupo diario. Agotado, dice que sigue con Liviano (sección Cupo diario).
 
 ## Solo la terminal
 
@@ -261,21 +261,21 @@ pruebas de OpenCode en `test/session-runner.test.ts` ahora esperan la fecha y el
 
 ## Cupo diario
 
-Lo pidió Víctor el 03-12-2026, para que el equipo lo vea desde el 04-12-2026. El router lleva un cupo diario de Claude
+Lo pidió Víctor el 03-12-2026, para que el equipo lo vea desde el 04-12-2026. El router lleva un cupo diario
 por persona. Cuando se acaba, Modelo Normal y Modelo Pro siguen respondiendo con Flash por detrás, sin error. Desde el
 04-12-2026, lo que cada persona no usa de su cupo pasa hora a hora a una bolsa común, de 10:00 a 19:00, y el router toma
 de ella por quien agotó el suyo. Antes la bolsa abría a las 15:00. Desde `.18`, la terminal muestra cuánto queda:
 
 - Va al final del renglón del modelo, bajo el cuadro de escritura. Se ve en el inicio y en la sesión, corra o no.
-- Con cupo dice "Cupo Claude hoy: 65%". Bajo 1% dice "menos de 1%".
-- Tomando de la bolsa dice "Cupo Claude: usando la bolsa del día".
-- Agotado dice "Cupo Claude: sigue con Liviano hasta mañana" y nunca 0%, porque sigue respondiendo. Si el router
+- Con cupo dice "Cupo hoy: 65%". Bajo 1% dice "menos de 1%".
+- Tomando de la bolsa dice "Cupo: usando la bolsa del día".
+- Agotado dice "Cupo: sigue con Liviano hasta mañana" y nunca 0%, porque sigue respondiendo. Si el router
   renueva otro día, dice "hasta el DD-MM". Antes de las 19:00 la bolsa puede volver a recibir, y con la
   consulta siguiente el renglón pasa a "usando la bolsa del día".
-- Si no hay espacio usa la forma corta, como "Claude: 65%". Si tampoco cabe, no va. Nunca le quita espacio al agente,
+- Si no hay espacio usa la forma corta, como "Cupo: 65%". Si tampoco cabe, no va. Nunca le quita espacio al agente,
   a YOLO ni al nombre del modelo.
 - Ocupa una línea que ya existía. Aparecer, cambiar o irse no mueve el texto, también con la lectura estable.
-- Va en el celeste de la marca (`#00ABC1`), atenuado cuando el cuadro de escritura no tiene el foco. Sobre fondo claro
+- Nunca nombra el modelo que atiende: dice «Cupo», no el nombre del proveedor. Va en el celeste de la marca (`#00ABC1`), atenuado cuando el cuadro de escritura no tiene el foco. Sobre fondo claro
   se oscurece a `#00798A` para que se lea.
 
 Lo saca del campo `cupo_claude` de `GET /api/v1/uso` del router, con la llave de `ROUTER_LLAVE`. Lo pide al abrir, al
@@ -488,7 +488,7 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - Aplica `parches/permisos-y-skills.patch`, con los permisos que preguntan, `/yolo` y las skills del repo.
 - Aplica `parches/texto-fijo.patch`, con la lectura estable.
 - Aplica `parches/consejos.patch`, con los consejos del panel lateral.
-- Aplica `parches/cupo.patch`, con el cupo diario de Claude junto al nombre del modelo.
+- Aplica `parches/cupo.patch`, con el cupo diario junto al nombre del modelo.
 - Aplica `parches/sin-basado-en.patch`, que quita «basado en OpenCode» del logo, del cierre, de la descripción del comando y de `--version`. Va al final; la atribución de la licencia sigue en `LICENSE` y `NOTICE`.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
