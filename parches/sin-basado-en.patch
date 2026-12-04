@@ -1,0 +1,105 @@
+diff --git a/packages/cli/src/commands/commands.ts b/packages/cli/src/commands/commands.ts
+index c090d3e..bceac67 100644
+--- a/packages/cli/src/commands/commands.ts
++++ b/packages/cli/src/commands/commands.ts
+@@ -70,7 +70,7 @@ const LoginParams = {
+ }
+ 
+ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME : "opencode", {
+-  description: "SOLUCODE, basado en OpenCode",
++  description: "SOLUCODE",
+   params: {
+     ...ServerParams,
+     ...PermissionParams,
+diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
+index c8a7919..af14fd5 100755
+--- a/packages/cli/src/index.ts
++++ b/packages/cli/src/index.ts
+@@ -141,7 +141,7 @@ Effect.gen(function* () {
+     args: loggedArgs,
+   })
+   return yield* Runtime.run(Commands, Handlers, {
+-    version: `${OPENCODE_VERSION} (basado en OpenCode ${OPENCODE_VERSION.split("-solucode.")[0]})`,
++    version: `${OPENCODE_VERSION} (Solutoria)`,
+   })
+ }).pipe(
+   Effect.catchCause((cause) =>
+diff --git a/packages/cli/test/solucode-updater.test.ts b/packages/cli/test/solucode-updater.test.ts
+index 063df21..9e1e5d2 100644
+--- a/packages/cli/test/solucode-updater.test.ts
++++ b/packages/cli/test/solucode-updater.test.ts
+@@ -115,7 +115,7 @@ test.skipIf(process.platform !== "win32")(
+       ["2.4.2-solucode.2", executable],
+       [approved.version, candidate],
+     ]) {
+-      await fs.writeFile(script, `console.log("solucode v${version} (basado en OpenCode 2.4.2)")`)
++      await fs.writeFile(script, `console.log("solucode v${version} (Solutoria)")`)
+       const build = await Bun.build({
+         entrypoints: [script],
+         target: "bun",
+@@ -333,7 +333,7 @@ test.skipIf(process.platform !== "win32")(
+     const script = path.join(root, "alive.ts")
+     await fs.writeFile(
+       script,
+-      'if (process.argv.includes("--version")) { console.log("solucode v2.4.2-solucode.3 (basado en OpenCode 2.4.2)"); process.exit(0) }; console.log("ready"); for await (const data of Bun.stdin.stream()) { console.log(new TextDecoder().decode(data).trim()) }',
++      'if (process.argv.includes("--version")) { console.log("solucode v2.4.2-solucode.3 (Solutoria)"); process.exit(0) }; console.log("ready"); for await (const data of Bun.stdin.stream()) { console.log(new TextDecoder().decode(data).trim()) }',
+     )
+     // A compiled bundle keeps its own image mapped; copying bun.exe does not exercise that restriction.
+     const build = await Bun.build({
+diff --git a/packages/tui/src/component/logo.tsx b/packages/tui/src/component/logo.tsx
+index 3eb30bc..949135a 100644
+--- a/packages/tui/src/component/logo.tsx
++++ b/packages/tui/src/component/logo.tsx
+@@ -108,13 +108,6 @@ export function Logo() {
+           </box>
+         </box>
+       )}
+-      {dimensions().height < 12 || dimensions().width < 22 ? null : (
+-        <box flexDirection="row" justifyContent="flex-end">
+-          <text fg={theme.text.muted} attributes={TextAttributes.DIM} selectable={false}>
+-            basado en OpenCode
+-          </text>
+-        </box>
+-      )}
+     </box>
+   )
+ }
+diff --git a/packages/tui/src/util/presentation.ts b/packages/tui/src/util/presentation.ts
+index c7bd006..cee321e 100644
+--- a/packages/tui/src/util/presentation.ts
++++ b/packages/tui/src/util/presentation.ts
+@@ -41,7 +41,6 @@ export function epilogue(input: { readonly session?: SessionEpilogue; readonly u
+   const row = (label: string, value: string) => `  ${dim}${label.padEnd(10, " ")}${reset}${bold}${value}${reset}`
+   return [
+     ...wordmark("  "),
+-    `  ${dim}basado en OpenCode${reset}`,
+     "",
+     ...(input.updatedVersion
+       ? [
+diff --git a/packages/tui/test/util/presentation.test.ts b/packages/tui/test/util/presentation.test.ts
+index d8eaac0..b669451 100644
+--- a/packages/tui/test/util/presentation.test.ts
++++ b/packages/tui/test/util/presentation.test.ts
+@@ -12,7 +12,6 @@ test("prints nothing without a session or update", () => {
+ 
+ test("formats session continuation summary", () => {
+   expect(rows(epilogue({ session: { title: "A session", sessionID: "ses_123" } }))).toEqual([
+-    "  basado en OpenCode",
+     "  Session   A session",
+     "  Continue  solucode -s ses_123",
+   ])
+@@ -20,14 +19,12 @@ test("formats session continuation summary", () => {
+ 
+ test("tells the user to start SOLUCODE again after an update", () => {
+   expect(rows(epilogue({ updatedVersion: "2.0.0" }))).toEqual([
+-    "  basado en OpenCode",
+     "  Ejecuta solucode para usar 2.0.0",
+   ])
+ })
+ 
+ test("keeps the session continuation after an update", () => {
+   expect(rows(epilogue({ session: { title: "A session", sessionID: "ses_123" }, updatedVersion: "2.0.0" }))).toEqual([
+-    "  basado en OpenCode",
+     "  Ejecuta solucode para usar 2.0.0",
+     "  Session   A session",
+     "  Continue  solucode -s ses_123",

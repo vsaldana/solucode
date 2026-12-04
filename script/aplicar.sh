@@ -76,4 +76,7 @@ echo "caché por orden aplicada con parches/cache.patch"
 git apply --check "$raiz/parches/cupo.patch"
 git apply "$raiz/parches/cupo.patch"
 echo "cupo diario de Claude aplicado con parches/cupo.patch"
+git apply --check "$raiz/parches/sin-basado-en.patch"
+git apply "$raiz/parches/sin-basado-en.patch"
+echo "marca sin la leyenda de OpenCode aplicada con parches/sin-basado-en.patch"
 git --no-pager diff --stat
