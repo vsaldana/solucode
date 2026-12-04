@@ -5,6 +5,7 @@
 #   tag       el tag del release (vacío si no se publica)
 #   publicar  release, prerelease o nada
 #   modo      tag, manual o semanal
+#   actual    la versión de OpenCode de VERSION (solo en la revisión semanal, para el informe de impacto)
 set -euo pipefail
 
 salida() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1=$2"; }
@@ -15,6 +16,15 @@ case "$GITHUB_EVENT_NAME" in
     tag="$GITHUB_REF_NAME"
     version="${tag#v}"
     version="${version%%-solucode.*}"
+    # El tag decide qué OpenCode se compila, y VERSION, sobre cuál se probaron los parches. Si no coinciden se
+    # publicaría algo que nadie probó, con una versión que el actualizador ya no deja bajar.
+    en_version="$(tr -d '[:space:]' < VERSION)"
+    en_revision="$(tr -d '[:space:]' < REVISION)"
+    if [ "$tag" != "v$en_version-solucode.$en_revision" ]; then
+      echo "El tag $tag no corresponde a este commit: VERSION dice $en_version y REVISION dice $en_revision," >&2
+      echo "así que el tag tendría que ser v$en_version-solucode.$en_revision. Corrige los archivos o el tag." >&2
+      exit 1
+    fi
     salida modo tag
     salida compilar true
     salida version "$version"
@@ -45,14 +55,18 @@ case "$GITHUB_EVENT_NAME" in
       exit 1
     fi
     salida modo semanal
+    salida actual "$actual"
     salida version "$ultima"
-    salida solucode "$ultima-solucode.1"
+    # La prueba automática es la revisión 0. La .1 queda para el release de verdad, que sale de un commit con
+    # VERSION ya subida: con el mismo número, el tag del prerelease chocaba con el del release, y dos
+    # ejecutables distintos decían la misma versión. Quien probó la .0 pasa sola a la .1.
+    salida solucode "$ultima-solucode.0"
     if [ "$(printf '%s\n%s\n' "$ultima" "$actual" | sort -V | tail -1)" = "$actual" ]; then
       echo "OpenCode $ultima no es más nueva que la versión de SOLUCODE ($actual): no hay nada nuevo"
       salida compilar false
       exit 0
     fi
-    tag="v$ultima-solucode.1"
+    tag="v$ultima-solucode.0"
     if gh release view "$tag" >/dev/null 2>&1; then
       echo "ya existe el prerelease $tag"
       salida compilar false
