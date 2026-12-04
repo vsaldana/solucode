@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/generate.ts b/packages/core/src/generate.ts
-index 928e607..d50cfee 100644
+index 64a8a97..737e9a3 100644
 --- a/packages/core/src/generate.ts
 +++ b/packages/core/src/generate.ts
-@@ -192,7 +192,8 @@ export const layer = Layer.effect(
+@@ -169,7 +169,8 @@ export const layer = Layer.effect(
                      "No sugieras aprobaciones, confirmaciones, publicaciones o acciones destructivas. " +
                      "No repitas una tarea ya terminada. Si no hay un siguiente paso claro, responde SIN_SUGERENCIA. " +
                      "Devuelve solo el mensaje, sin comillas, listas ni explicaciones.",
@@ -12,13 +12,13 @@ index 928e607..d50cfee 100644
                  }
                : {}),
              // Gateways require session attribution even for a stateless call; no Session is stored.
-@@ -214,6 +215,8 @@ export const layer = Layer.effect(
+@@ -193,6 +194,8 @@ export const layer = Layer.effect(
            ModelRetry.retryOneShot,
            Effect.mapError((error) => providerError(resolved.ref, error)),
          )
 +      // SOLUCODE: a suggestion cut at the output limit is half a sentence. Empty text shows none.
-+      if (input.experimental?.solucodeSuggestion && response.finishReason.normalized === "length") return ""
-       return response.text
++      if (input.experimental?.solucodeSuggestion && response.finish.reason === "length") return ""
+       return Message.text(response.message)
      })
  
 diff --git a/packages/core/src/instructions/builtins.ts b/packages/core/src/instructions/builtins.ts
@@ -357,10 +357,10 @@ index 0000000..e31767c
 +  return
 +}
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index 01babd4..c69198e 100644
+index 6501ce0..15b557b 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
-@@ -25,6 +25,7 @@ import { ShellPermissions } from "../../shell/permissions.js"
+@@ -24,6 +24,7 @@ import { ShellPermissions } from "../../shell/permissions.js"
  import { ShellSelect } from "../../shell/select.js"
  import { ShellResult } from "../../shell/result.js"
  import { ShellSearch } from "../../shell/search.js"
@@ -368,7 +368,7 @@ index 01babd4..c69198e 100644
  import { toolFailure } from "../runtime.js"
  
  export const name = "shell"
-@@ -49,6 +50,8 @@ const description = (shell?: string, codeMode = false) =>
+@@ -47,6 +48,8 @@ const description = (shell?: string, codeMode = false) =>
    [
      "Execute a shell command and return its output.",
      ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
@@ -377,18 +377,18 @@ index 01babd4..c69198e 100644
      "Quote file paths containing spaces or special characters.",
      "Prefer dedicated tools over shell commands when possible.",
      "When output is large, the full result is saved to a file and a truncated preview is returned.",
-@@ -453,6 +456,9 @@ export const Plugin = {
+@@ -474,6 +477,9 @@ export const Plugin = {
            input: Input,
            output: StructuredOutput,
            execute: (input, context) => {
 +            // SOLUCODE: Windows PowerShell 5.1 does not parse && or ||. Refused before asking permission or starting it.
 +            const refused = WindowsPowerShell.rejection(input.command, runSync(compatibleShell))
 +            if (refused) return Effect.fail(new ToolFailure({ message: refused }))
-             // Code Mode input has no background parameter.
+             // Code Mode input has no timeout or background parameter.
              const background = "background" in input && input.background === true
-             // SOLUCODE: a direct call is one the model makes itself, outside Code Mode and automations. There a timeout
+             // A background command's timeout stops it. A Code Mode command has no timeout and runs until it exits: only
 diff --git a/packages/core/test/config/provider.test.ts b/packages/core/test/config/provider.test.ts
-index 4fca5a8..7253070 100644
+index 9dcbbe5..b3cd55e 100644
 --- a/packages/core/test/config/provider.test.ts
 +++ b/packages/core/test/config/provider.test.ts
 @@ -2,6 +2,8 @@ import { describe, expect } from "bun:test"
@@ -455,18 +455,18 @@ index 4fca5a8..7253070 100644
      Effect.gen(function* () {
        const providers = yield* Provider.Service
 diff --git a/packages/core/test/generate.test.ts b/packages/core/test/generate.test.ts
-index b2fa215..5e48626 100644
+index ef50869..f0a5969 100644
 --- a/packages/core/test/generate.test.ts
 +++ b/packages/core/test/generate.test.ts
 @@ -6,6 +6,7 @@ import {
+   HttpContext,
    InvalidRequestError,
    LanguageModel,
-   LLMClient,
-+  LLMEvent,
++  StreamEvent,
    ProviderInternalError,
    QuotaExceededError,
    RateLimitError,
-@@ -105,7 +106,8 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
+@@ -104,7 +105,8 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
        }),
      ).toBe("Prueba el caso vacío.")
      const [request] = yield* llm.requests()
@@ -474,9 +474,9 @@ index b2fa215..5e48626 100644
 +    // Room for a reasoning model to think and still answer (SOLUCODE: Modelo Liviano cut it at 128).
 +    expect(request.maxTokens).toBe(1024)
      expect(request.tools).toEqual([])
-     expect(request.headers).toMatchObject({
+     expect(request.http?.headers).toMatchObject({
        "User-Agent": "opencode/latest/2.4.2-solucode.11/cli",
-@@ -117,6 +119,32 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
+@@ -116,6 +118,32 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
    }),
  )
  
@@ -487,10 +487,10 @@ index b2fa215..5e48626 100644
 +    const llm = yield* TestLLM.Test
 +    const cut = (text: string) =>
 +      TestLLM.complete(
-+        { reason: { normalized: "length", raw: "max_tokens" } },
-+        LLMEvent.textStart({ id: "suggestion" }),
-+        LLMEvent.textDelta({ id: "suggestion", text }),
-+        LLMEvent.textEnd({ id: "suggestion" }),
++        { reason: "length", raw: "max_tokens" },
++        StreamEvent.textStart({ id: "suggestion" }),
++        StreamEvent.textDelta({ id: "suggestion", text }),
++        StreamEvent.textEnd({ id: "suggestion" }),
 +      )
 +    const suggest = (prompt: string) =>
 +      generate.text({
@@ -718,10 +718,10 @@ index 0000000..68aeee7
 +  })
 +})
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index fbed626..ac22031 100644
+index 68da04b..2da7c52 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
-@@ -668,6 +668,43 @@ describe("ShellTool scanner permissions", () => {
+@@ -695,6 +695,43 @@ describe("ShellTool scanner permissions", () => {
      ))
  })
  
@@ -765,7 +765,7 @@ index fbed626..ac22031 100644
  describe("ShellTool conditional process substitution", () => {
    const test = isWindows || !Bun.which("bash") ? permissionIt.live.skip : permissionIt.live
    test("a nested deny prevents the substitution from running", () =>
-@@ -1193,9 +1230,9 @@ describe("ShellTool", () => {
+@@ -1278,9 +1315,9 @@ describe("ShellTool", () => {
      () =>
        withTempDir((tmp) => {
          reset()
@@ -779,7 +779,7 @@ index fbed626..ac22031 100644
              Effect.sync(() => {
                expect(assertions).toHaveLength(1)
 diff --git a/packages/schema/src/model-compatibility.ts b/packages/schema/src/model-compatibility.ts
-index 93990c9..c22f244 100644
+index e55b5d2..77923c6 100644
 --- a/packages/schema/src/model-compatibility.ts
 +++ b/packages/schema/src/model-compatibility.ts
 @@ -40,6 +40,12 @@ export const Compatibility = Schema.Struct({

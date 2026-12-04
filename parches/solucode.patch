@@ -12,7 +12,7 @@ index d9f1df9..d3c6c67 100755
        OPENCODE_ARTIFACT: `'cli'`,
        ...(highlights ? { OPENCODE_RELEASE_HIGHLIGHTS: JSON.stringify(highlights) } : {}),
 diff --git a/packages/cli/src/commands/commands.ts b/packages/cli/src/commands/commands.ts
-index 60ea1ba..aeb0cf1 100644
+index ad1777f..dd49891 100644
 --- a/packages/cli/src/commands/commands.ts
 +++ b/packages/cli/src/commands/commands.ts
 @@ -70,7 +70,7 @@ const LoginParams = {
@@ -41,10 +41,10 @@ index b29b593..755ef46 100644
        const method = Option.getOrUndefined(input.method) ?? (yield* updater.method())
        if (!method)
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
-index e5a47e6..5a39c07 100755
+index e18e4d7..2849cf5 100755
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
-@@ -140,7 +140,7 @@ Effect.gen(function* () {
+@@ -141,7 +141,7 @@ Effect.gen(function* () {
      local: OPENCODE_LOCAL,
      args: loggedArgs,
    })
@@ -75,7 +75,7 @@ index 0c38bab..1d4f8a5 100644
  
  export const layer = Layer.effect(Service, make)
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index ff303a3..306a305 100644
+index e2b0d55..813b6a1 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
 @@ -660,23 +660,23 @@ function App() {

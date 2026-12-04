@@ -35,7 +35,7 @@ index 0000000..9731079
 +  )
 +}
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
-index c0b6e91..e14a81e 100644
+index 821aba6..389d648 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
 @@ -10,6 +10,7 @@ import {
@@ -54,7 +54,7 @@ index c0b6e91..e14a81e 100644
  
  export type PromptProps = {
    sessionID?: string
-@@ -1736,6 +1738,16 @@ export function Prompt(props: PromptProps) {
+@@ -1755,6 +1757,16 @@ export function Prompt(props: PromptProps) {
      const branch = data.location.vcs.info(location)?.branch.current
      return branch ? `${directory}:${branch}` : directory
    })
@@ -71,7 +71,7 @@ index c0b6e91..e14a81e 100644
    const [locationWidth, setLocationWidth] = createSignal(dimensions().width)
    const locationLabelDisplay = createMemo(() => {
      const label = locationLabel()
-@@ -1859,6 +1871,7 @@ export function Prompt(props: PromptProps) {
+@@ -1878,6 +1890,7 @@ export function Prompt(props: PromptProps) {
                  </Show>
                </box>
              </Show>
