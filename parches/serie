@@ -1,0 +1,23 @@
+# Los parches de SOLUCODE, en el orden en que se aplican sobre OpenCode.
+# Uno por línea, sin «.patch». Esta lista es la única: la leen script/aplicar.sh,
+# script/serie.sh y script/impacto.sh. Un parche nuevo se agrega aquí, al final
+# o donde corresponda; aplicar.sh falla si un .patch de la carpeta no está.
+solucode
+sugerencias
+autoactualizacion
+sigma
+actividad
+carpeta-personal
+actualizacion-obligatoria
+saludo
+actualizacion-reintento
+solo-terminal
+renovar-servicio
+permisos-y-skills
+texto-fijo
+consejos
+busquedas
+liviano
+cache
+cupo
+sin-basado-en

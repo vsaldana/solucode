@@ -21,6 +21,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Prepara la versión fija
         run: bash script/aplicar.sh "$(cat VERSION | tr -d '\r\n')" upstream
+      - name: Inventario de superficie
+        if: runner.os == 'Linux'
+        run: |
+          bash script/inventario.sh upstream > inventario-nuevo.txt
+          if ! diff -u inventario.txt inventario-nuevo.txt; then
+            echo "::error::Cambió la superficie de SOLUCODE (comandos, rutas, flags, variables o destinos de red). Mira cada línea de la diferencia, decide qué hacer con lo nuevo y regenera: bash script/inventario.sh <clon> > inventario.txt"
+            exit 1
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
