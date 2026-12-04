@@ -6,9 +6,24 @@
 #   publicar  release, prerelease o nada
 #   modo      tag, manual o semanal
 #   actual    la versión de OpenCode de VERSION (solo en la revisión semanal, para el informe de impacto)
+#   ensayo    true si es un ensayo de la revisión semanal: hace todo menos publicar y abrir issues
 set -euo pipefail
 
 salida() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1=$2"; }
+
+# La versión estable más alta de OpenCode, sin v. No es releases/latest: OpenCode publica arreglos de ramas viejas,
+# y el 30-11-2026 releases/latest devolvió v1.19.6 estando en 2.4.x (issue #9).
+ultima_de_opencode() {
+  local ultima
+  ultima="$(gh api 'repos/anomalyco/opencode/releases?per_page=100' \
+    -q '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' \
+    | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+  if [ -z "$ultima" ]; then
+    echo "no encontré ninguna versión estable de OpenCode" >&2
+    return 1
+  fi
+  echo "${ultima#v}"
+}
 
 case "$GITHUB_EVENT_NAME" in
   push)
@@ -34,6 +49,20 @@ case "$GITHUB_EVENT_NAME" in
     ;;
   workflow_dispatch)
     version="${ENTRADA_VERSION:-}"
+    if [ "${ENTRADA_ENSAYO:-false}" = true ]; then
+      # Ensayo de la revisión semanal: los mismos pasos (informe, compilación, prueba de humo, notas) contra la
+      # última versión de OpenCode o la que se pida, aunque no sea nueva. No publica ni abre issues.
+      [ -n "$version" ] || version="$(ultima_de_opencode)"
+      salida modo semanal
+      salida ensayo true
+      salida actual "$(tr -d '[:space:]' < VERSION)"
+      salida compilar true
+      salida version "${version#v}"
+      salida solucode "${version#v}-solucode.0"
+      salida tag ""
+      salida publicar nada
+      exit 0
+    fi
     [ -n "$version" ] || version="$(tr -d '[:space:]' < VERSION)"
     salida modo manual
     salida compilar true
@@ -44,16 +73,7 @@ case "$GITHUB_EVENT_NAME" in
     ;;
   schedule)
     actual="$(tr -d '[:space:]' < VERSION)"
-    # La versión estable más alta, no releases/latest: OpenCode publica arreglos de ramas viejas, y el 30-11-2026
-    # releases/latest devolvió v1.19.6 estando en 2.4.x (issue #9).
-    ultima="$(gh api 'repos/anomalyco/opencode/releases?per_page=100' \
-      -q '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' \
-      | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
-    ultima="${ultima#v}"
-    if [ -z "$ultima" ]; then
-      echo "no encontré ninguna versión estable de OpenCode" >&2
-      exit 1
-    fi
+    ultima="$(ultima_de_opencode)"
     salida modo semanal
     salida actual "$actual"
     salida version "$ultima"
