@@ -1,0 +1,820 @@
+diff --git a/packages/tui/src/component/cupo-client.ts b/packages/tui/src/component/cupo-client.ts
+new file mode 100644
+index 0000000..60388fb
+--- /dev/null
++++ b/packages/tui/src/component/cupo-client.ts
+@@ -0,0 +1,185 @@
++import { createSignal } from "solid-js"
++
++// SOLUCODE: el cupo diario de Claude de la persona. Lo lleva el router (GET /api/v1/uso, campo cupo_claude): cuánto le
++// queda hoy, si ya toma de la bolsa común y si Normal y Pro ya responden con el modelo de respaldo. La terminal lo pide
++// al abrir, al terminar cada respuesta y cada 2 minutos, un pedido a la vez y con plazo de 3 segundos. Sin llave, sin
++// red, con error o sin el campo, no muestra nada. El pedido va directo al router: no pasa por el modelo ni toca la caché.
++const ROUTER = "https://router.conversus.digital"
++const TIMEOUT_MS = 3_000
++export const REFRESH_MS = 2 * 60_000
++const DATE = /^\d{4}-\d{2}-\d{2}$/
++
++export type ClaudeQuota = {
++  /** Lo que queda del cupo propio de hoy, de 0 a 100. */
++  remaining: number
++  /** Ya no queda cupo: Normal y Pro responden con el modelo de respaldo. */
++  fallback: boolean
++  /** Ya toma de la bolsa común del día. */
++  pool: boolean
++  day?: string
++  renews?: string
++}
++
++const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined)
++const date = (value: unknown) => (typeof value === "string" && DATE.test(value) ? value : undefined)
++
++/** El campo cupo_claude de la respuesta de /api/v1/uso, o nada si no viene o no se entiende. */
++export function parseQuota(body: unknown): ClaudeQuota | undefined {
++  const value = body && typeof body === "object" ? (body as { cupo_claude?: unknown }).cupo_claude : undefined
++  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
++  const item = value as Record<string, unknown>
++  const remaining = number(item.restante_pct)
++  const fallback = item.en_respaldo === true
++  const pool = (number(item.bolsa_tomada_usd) ?? 0) > 0
++  if (remaining === undefined && !fallback && !pool) return undefined
++  return {
++    remaining: Math.min(100, Math.max(0, remaining ?? 0)),
++    fallback,
++    pool,
++    day: date(item.dia),
++    renews: date(item.renueva),
++  }
++}
++
++function nextDay(day: string) {
++  const [year, month, date] = day.split("-").map(Number)
++  return new Date(Date.UTC(year, month - 1, date + 1)).toISOString().slice(0, 10)
++}
++
++function until(quota: ClaudeQuota) {
++  if (!quota.renews) return ""
++  if (quota.day && quota.renews === nextDay(quota.day)) return " hasta mañana"
++  const [, month, day] = quota.renews.split("-")
++  return ` hasta el ${day}-${month}`
++}
++
++/**
++ * El texto del indicador, de la forma larga a la corta. Agotado no dice 0%: Normal y Pro siguen respondiendo, con el
++ * modelo de respaldo, y no debe parecer que se cortó.
++ */
++export function quotaLabels(quota: ClaudeQuota | undefined): string[] | undefined {
++  if (!quota) return undefined
++  if (quota.fallback) return [`Cupo Claude: sigue con Liviano${until(quota)}`, `Claude: Liviano${until(quota)}`]
++  if (quota.pool) return ["Cupo Claude: usando la bolsa del día", "Claude: bolsa del día"]
++  const percent = quota.remaining < 1 ? "menos de 1%" : `${Math.floor(quota.remaining)}%`
++  return [`Cupo Claude hoy: ${percent}`, `Claude: ${percent}`]
++}
++
++export async function fetchQuota(
++  input: {
++    key?: string
++    router?: string
++    request?: typeof fetch
++    timeoutMs?: number
++    /** Corta el pedido antes del plazo, como al cerrar la terminal. */
++    signal?: AbortSignal
++  } = {},
++): Promise<ClaudeQuota | undefined> {
++  const key = (input.key ?? process.env.ROUTER_LLAVE ?? "").trim()
++  if (!key || input.signal?.aborted) return undefined
++  const router = (input.router ?? process.env.SOLUCODE_ROUTER_URL ?? ROUTER).replace(/\/+$/, "")
++  const request = input.request ?? fetch
++  const controller = new AbortController()
++  input.signal?.addEventListener("abort", () => controller.abort(), { once: true })
++  const ask = async () => {
++    try {
++      const response = await request(`${router}/api/v1/uso`, {
++        headers: { authorization: `Bearer ${key}` },
++        signal: controller.signal,
++        redirect: "error",
++      })
++      if (!response.ok) return undefined
++      return parseQuota(await response.json())
++    } catch {
++      return undefined
++    }
++  }
++  let timer: ReturnType<typeof setTimeout> | undefined
++  const late = new Promise<undefined>((resolve) => {
++    timer = setTimeout(() => {
++      controller.abort()
++      resolve(undefined)
++    }, input.timeoutMs ?? TIMEOUT_MS)
++  })
++  try {
++    return await Promise.race([ask(), late])
++  } finally {
++    clearTimeout(timer)
++  }
++}
++
++/**
++ * Un pedido a la vez. Si se pide otro mientras uno corre, sale uno solo más al terminar, para traer lo que gastó la
++ * respuesta que acaba de terminar. Cada resultado reemplaza al anterior: un error deja el indicador sin nada. Detenerlo
++ * corta el pedido en curso, para que otro sondeo que parta después tampoco quede con dos a la vez.
++ */
++export function createQuotaPoller(input: {
++  load: (signal: AbortSignal) => Promise<ClaudeQuota | undefined>
++  set: (value: ClaudeQuota | undefined) => void
++}) {
++  let running: AbortController | undefined
++  let again = false
++  let stopped = false
++  const run = async () => {
++    const controller = new AbortController()
++    running = controller
++    try {
++      const value = await input.load(controller.signal).catch(() => undefined)
++      if (!stopped) input.set(value)
++    } finally {
++      running = undefined
++    }
++    if (again && !stopped) {
++      again = false
++      void run()
++    }
++  }
++  return {
++    refresh() {
++      if (stopped) return
++      if (running) {
++        again = true
++        return
++      }
++      void run()
++    },
++    stop() {
++      stopped = true
++      again = false
++      running?.abort()
++    },
++  }
++}
++
++const [current, setCurrent] = createSignal<ClaudeQuota>()
++/** El último cupo que entregó el router, o nada. Lo lee el renglón del modelo en el cuadro de escritura. */
++export const claudeQuota = current
++
++export const QUOTA_EVENTS = [
++  "session.execution.succeeded",
++  "session.execution.failed",
++  "session.execution.interrupted",
++] as const
++
++/** Pide el cupo ahora, al terminar cada respuesta y cada 2 minutos. Devuelve con qué detenerlo. */
++export function startClaudeQuota(input: {
++  on: (type: (typeof QUOTA_EVENTS)[number], handler: () => void) => () => void
++  load?: (signal: AbortSignal) => Promise<ClaudeQuota | undefined>
++  intervalMs?: number
++}) {
++  const poller = createQuotaPoller({ load: input.load ?? ((signal) => fetchQuota({ signal })), set: setCurrent })
++  poller.refresh()
++  const timer = setInterval(() => poller.refresh(), input.intervalMs ?? REFRESH_MS)
++  timer.unref?.()
++  const off = QUOTA_EVENTS.map((type) => input.on(type, () => poller.refresh()))
++  return () => {
++    clearInterval(timer)
++    for (const item of off) item()
++    poller.stop()
++    setCurrent(undefined)
++  }
++}
++
++export function resetClaudeQuota() {
++  setCurrent(undefined)
++}
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index f1683ce..a98bc15 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -73,6 +73,7 @@ import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
+ import { truncateFilePath } from "../../ui/file-path"
+ import { PromptMetadataRow } from "./metadata"
+ import { limitLabel, useUsageLimits } from "../usage"
++import { claudeQuota, quotaLabels } from "../cupo-client"
+ import { createSuggestion, suggestionTurn } from "../../prompt/suggestion"
+ import { PromptActivity, usePromptActivity } from "./activity"
+ import { HomeFolderNotice, homeFolderNotice } from "./home-folder"
+@@ -1680,6 +1681,8 @@ export function Prompt(props: PromptProps) {
+       .find((item) => item.providerID === selected?.providerID && item.id === selected?.modelID)
+     return model ? limitLabel(limits.usage(model), model) : undefined
+   })
++  // SOLUCODE: el cupo diario de Claude de la persona, que pide el plugin solucode.cupo.
++  const quota = createMemo(() => quotaLabels(claudeQuota()))
+   const highlight = createMemo(() => {
+     if (muted()) return theme.border.base
+     if (store.mode === "shell")
+@@ -1981,6 +1984,7 @@ export function Prompt(props: PromptProps) {
+                 variant={promptDisplay().variant}
+                 speed={promptDisplay().speed}
+                 limit={limit()}
++                quota={quota()}
+                 muted={!!muted()}
+                 highlight={highlight()}
+                 agentAlpha={agentMetaAlpha()}
+diff --git a/packages/tui/src/component/prompt/metadata.tsx b/packages/tui/src/component/prompt/metadata.tsx
+index 7a7a479..082184e 100644
+--- a/packages/tui/src/component/prompt/metadata.tsx
++++ b/packages/tui/src/component/prompt/metadata.tsx
+@@ -16,6 +16,8 @@ export function PromptMetadataRow(props: {
+   speed?: string
+   /** What the workspace's limits leave for the model, once it is running low. */
+   limit?: { readonly text: string; readonly danger: boolean }
++  /** SOLUCODE: el cupo diario de Claude, de la forma larga a la corta (cupo-client.ts). */
++  quota?: readonly string[]
+   muted: boolean
+   highlight: RGBA
+   agentAlpha: number
+@@ -40,6 +42,13 @@ export function PromptMetadataRow(props: {
+       limit: props.limit?.text,
+     })
+   })
++  const quota = createMemo(() =>
++    promptQuota({
++      width: measured() ?? Math.max(0, dimensions().width - (dimensions().width < 44 ? 9 : 13)),
++      used: stringWidth(text(layout())),
++      forms: props.quota,
++    }),
++  )
+ 
+   return (
+     <box
+@@ -128,10 +137,27 @@ export function PromptMetadataRow(props: {
+           </box>
+         </Show>
+       </Show>
++      <Show when={quota()}>
++        {(value) => (
++          <text id="prompt.quota" flexShrink={0} marginLeft="auto" wrapMode="none" fg={theme.text.muted}>
++            {value()}
++          </text>
++        )}
++      </Show>
+     </box>
+   )
+ }
+ 
++/**
++ * SOLUCODE: la forma más larga del cupo que cabe al final del renglón sin quitarle espacio al agente, a YOLO ni al
++ * modelo. Si ninguna cabe, no va. Es una línea fija: aparecer, cambiar o irse no mueve el texto.
++ */
++export function promptQuota(input: { width: number; used: number; forms?: readonly string[] }) {
++  return input.forms?.find((form) => input.used + QUOTA_GAP + stringWidth(form) <= input.width)
++}
++
++const QUOTA_GAP = 3
++
+ function fade(color: RGBA, alpha: number) {
+   return RGBA.fromValues(color.r, color.g, color.b, color.a * alpha)
+ }
+diff --git a/packages/tui/src/feature-plugins/system/cupo.ts b/packages/tui/src/feature-plugins/system/cupo.ts
+new file mode 100644
+index 0000000..1ed580c
+--- /dev/null
++++ b/packages/tui/src/feature-plugins/system/cupo.ts
+@@ -0,0 +1,11 @@
++import { Plugin } from "@opencode/plugin/tui"
++import { startClaudeQuota } from "../../component/cupo-client"
++
++// SOLUCODE: pide el cupo diario de Claude al abrir, al terminar cada respuesta y cada 2 minutos (cupo-client.ts), y
++// lo deja de pedir al cerrar. Lo muestra el renglón del modelo, bajo el cuadro de escritura.
++export default Plugin.define({
++  id: "solucode.cupo",
++  setup(context) {
++    return startClaudeQuota({ on: (type, handler) => context.data.on(type, handler) })
++  },
++})
+diff --git a/packages/tui/src/plugin/builtins.ts b/packages/tui/src/plugin/builtins.ts
+index 5b09ab1..689510b 100644
+--- a/packages/tui/src/plugin/builtins.ts
++++ b/packages/tui/src/plugin/builtins.ts
+@@ -9,6 +9,7 @@ import SidebarTodo from "../feature-plugins/sidebar/todo"
+ import SidebarTips from "../feature-plugins/sidebar/consejos"
+ import DiffViewer from "../feature-plugins/system/diff-viewer"
+ import Notifications from "../feature-plugins/system/notifications"
++import ClaudeQuota from "../feature-plugins/system/cupo"
+ import Plugins from "../feature-plugins/system/plugins"
+ import Storybook from "../feature-plugins/system/storybook"
+ import Stats from "../feature-plugins/system/stats"
+@@ -27,6 +28,8 @@ export const builtins = [
+   SidebarTips,
+   SidebarFooter,
+   Notifications,
++  // SOLUCODE: el cupo diario de Claude, que se ve junto al nombre del modelo.
++  ClaudeQuota,
+   Plugins,
+   Stats,
+   Merman,
+diff --git a/packages/tui/test/cupo.test.ts b/packages/tui/test/cupo.test.ts
+new file mode 100644
+index 0000000..ab96788
+--- /dev/null
++++ b/packages/tui/test/cupo.test.ts
+@@ -0,0 +1,468 @@
++import { describe, expect, test } from "bun:test"
++import {
++  claudeQuota,
++  createQuotaPoller,
++  fetchQuota,
++  parseQuota,
++  QUOTA_EVENTS,
++  quotaLabels,
++  REFRESH_MS,
++  startClaudeQuota,
++  type ClaudeQuota,
++} from "../src/component/cupo-client"
++import { promptQuota } from "../src/component/prompt/metadata"
++import { createAppFixture } from "./fixture/app"
++import { directory, json } from "./fixture/tui-client"
++
++// La respuesta de GET /api/v1/uso del router, con el campo cupo_claude que acordamos.
++const cupo = (over: Record<string, unknown> = {}) => ({
++  dia: "2026-12-04",
++  cupo_usd: 10,
++  gastado_usd: 3.5,
++  bolsa_tomada_usd: 0,
++  bolsa_disponible_usd: 20,
++  restante_pct: 65,
++  en_respaldo: false,
++  renueva: "2026-12-05",
++  ...over,
++})
++const uso = (claude?: unknown) => ({
++  mes: "2026-12",
++  gasto_usd: 12.5,
++  tope_usd: 100,
++  por_alias: { normal: 10, pro: 2.5 },
++  ...(claude === undefined ? {} : { cupo_claude: claude }),
++})
++const label = (over: Record<string, unknown> = {}) => quotaLabels(parseQuota(uso(cupo(over))))
++const respond = (response: () => Response | Promise<Response>) =>
++  fetchQuota({ key: "llave", request: (async () => response()) as unknown as typeof fetch })
++const quota: ClaudeQuota = { remaining: 65, fallback: false, pool: false }
++
++function deferred() {
++  const loads: PromiseWithResolvers<ClaudeQuota | undefined>[] = []
++  const signals: AbortSignal[] = []
++  let active = 0
++  let most = 0
++  return {
++    loads,
++    signals,
++    most: () => most,
++    load: (signal: AbortSignal) => {
++      const load = Promise.withResolvers<ClaudeQuota | undefined>()
++      loads.push(load)
++      signals.push(signal)
++      active++
++      most = Math.max(most, active)
++      return load.promise.finally(() => active--)
++    },
++  }
++}
++
++function bus() {
++  const handlers = new Map<string, Set<() => void>>()
++  return {
++    on: (type: string, handler: () => void) => {
++      const set = handlers.get(type) ?? new Set()
++      handlers.set(type, set)
++      set.add(handler)
++      return () => set.delete(handler)
++    },
++    emit: (type: string) => handlers.get(type)?.forEach((handler) => handler()),
++    listeners: () => [...handlers.values()].reduce((total, set) => total + set.size, 0),
++  }
++}
++
++const settle = () => Bun.sleep(5)
++
++describe("SOLUCODE cupo de Claude: el texto", () => {
++  test("dice cuánto queda, cuándo usa la bolsa y que sigue con Liviano al agotarse", () => {
++    expect(label()).toEqual(["Cupo Claude hoy: 65%", "Claude: 65%"])
++    expect(label({ restante_pct: 64.9 })?.[0]).toBe("Cupo Claude hoy: 64%")
++    expect(label({ restante_pct: 100 })?.[0]).toBe("Cupo Claude hoy: 100%")
++    expect(label({ restante_pct: 140 })?.[0]).toBe("Cupo Claude hoy: 100%")
++    expect(label({ restante_pct: 0.4 })).toEqual(["Cupo Claude hoy: menos de 1%", "Claude: menos de 1%"])
++    expect(label({ restante_pct: 0, bolsa_tomada_usd: 1.2 })).toEqual([
++      "Cupo Claude: usando la bolsa del día",
++      "Claude: bolsa del día",
++    ])
++    expect(label({ restante_pct: 0, en_respaldo: true, bolsa_tomada_usd: 5 })).toEqual([
++      "Cupo Claude: sigue con Liviano hasta mañana",
++      "Claude: Liviano hasta mañana",
++    ])
++    expect(label({ en_respaldo: true, dia: "2026-12-31", renueva: "2027-01-01" })?.[0]).toBe(
++      "Cupo Claude: sigue con Liviano hasta mañana",
++    )
++    expect(label({ en_respaldo: true, renueva: "2026-12-07" })?.[0]).toBe(
++      "Cupo Claude: sigue con Liviano hasta el 07-12",
++    )
++    expect(label({ en_respaldo: true, restante_pct: undefined, renueva: undefined })?.[0]).toBe(
++      "Cupo Claude: sigue con Liviano",
++    )
++  })
++
++  test("agotado nunca dice 0%", () => {
++    for (const over of [{ restante_pct: 0 }, { restante_pct: 0, bolsa_tomada_usd: 3 }, { restante_pct: -2 }])
++      for (const text of label({ ...over, en_respaldo: true }) ?? []) {
++        expect(text).not.toContain("0%")
++        expect(text).toContain("Liviano")
++      }
++  })
++
++  test("toma la forma larga que cabe y, si ninguna cabe, no va", () => {
++    const forms = ["Cupo Claude hoy: 65%", "Claude: 65%"]
++    expect(promptQuota({ width: 80, used: 23, forms })).toBe("Cupo Claude hoy: 65%")
++    expect(promptQuota({ width: 40, used: 23, forms })).toBe("Claude: 65%")
++    expect(promptQuota({ width: 30, used: 23, forms })).toBeUndefined()
++    expect(promptQuota({ width: 80, used: 23 })).toBeUndefined()
++  })
++})
++
++describe("SOLUCODE cupo de Claude: cuándo no se muestra", () => {
++  test("sin llave no pide nada", async () => {
++    let called = false
++    const request = (async () => {
++      called = true
++      return json(uso(cupo()))
++    }) as unknown as typeof fetch
++    expect(await fetchQuota({ key: "  ", request })).toBeUndefined()
++    expect(called).toBe(false)
++  })
++
++  test("sin el campo, con un campo que no se entiende o con error, no hay cupo", async () => {
++    expect(await respond(() => json(uso(cupo())))).toEqual({
++      remaining: 65,
++      fallback: false,
++      pool: false,
++      day: "2026-12-04",
++      renews: "2026-12-05",
++    })
++    expect(await respond(() => json(uso()))).toBeUndefined()
++    expect(await respond(() => json(uso(null)))).toBeUndefined()
++    expect(await respond(() => json(uso([cupo()])))).toBeUndefined()
++    expect(await respond(() => json(uso({ restante_pct: "65" })))).toBeUndefined()
++    expect(await respond(() => json(uso({})))).toBeUndefined()
++    expect(await respond(() => json(null))).toBeUndefined()
++    expect(await respond(() => new Response("no existe", { status: 404 }))).toBeUndefined()
++    expect(await respond(() => json(uso(cupo()), { status: 500 }))).toBeUndefined()
++    expect(await respond(() => Promise.reject(new Error("sin red")))).toBeUndefined()
++    expect(await respond(() => new Response("no es json"))).toBeUndefined()
++    expect(quotaLabels(undefined)).toBeUndefined()
++  })
++
++  test("un error después de un cupo lo saca de la pantalla", async () => {
++    const answers: (() => Promise<ClaudeQuota | undefined>)[] = [
++      async () => quota,
++      async () => Promise.reject(new Error("sin red")),
++      async () => quota,
++      async () => undefined,
++    ]
++    const events = bus()
++    const stop = startClaudeQuota({ on: events.on, load: () => answers.shift()!(), intervalMs: 60_000 })
++    try {
++      await settle()
++      expect(claudeQuota()).toEqual(quota)
++      events.emit("session.execution.succeeded")
++      await settle()
++      expect(claudeQuota()).toBeUndefined()
++      events.emit("session.execution.succeeded")
++      await settle()
++      expect(claudeQuota()).toEqual(quota)
++      events.emit("session.execution.succeeded")
++      await settle()
++      expect(claudeQuota()).toBeUndefined()
++    } finally {
++      stop()
++    }
++  })
++})
++
++describe("SOLUCODE cupo de Claude: el pedido", () => {
++  test("va al router con la llave, sin redirecciones", async () => {
++    const calls: { url: string; method?: string; authorization: string | null; redirect?: string }[] = []
++    const request = (async (url: string, init?: RequestInit) => {
++      calls.push({
++        url,
++        method: init?.method,
++        authorization: new Headers(init?.headers).get("authorization"),
++        redirect: init?.redirect,
++      })
++      return json(uso(cupo()))
++    }) as typeof fetch
++    await fetchQuota({ key: " llave-ana ", request })
++    await fetchQuota({ key: "llave-ana", router: "http://localhost:9/", request })
++    expect(calls).toEqual([
++      {
++        url: "https://router.conversus.digital/api/v1/uso",
++        method: undefined,
++        authorization: "Bearer llave-ana",
++        redirect: "error",
++      },
++      { url: "http://localhost:9/api/v1/uso", method: undefined, authorization: "Bearer llave-ana", redirect: "error" },
++    ])
++  })
++
++  test("un router que no responde se corta en el plazo, sin cupo", async () => {
++    let signal: AbortSignal | undefined
++    const hang = ((_url: string, init?: RequestInit) => {
++      signal = init?.signal ?? undefined
++      return new Promise<Response>(() => {})
++    }) as unknown as typeof fetch
++    expect(await fetchQuota({ key: "llave", timeoutMs: 30, request: hang })).toBeUndefined()
++    expect(signal?.aborted).toBe(true)
++
++    // Cerrar la terminal lo corta antes del plazo. Como fetch, este pedido termina con error al cortarse.
++    const closed: AbortSignal[] = []
++    const listen = ((_url: string, init?: RequestInit) => {
++      if (init?.signal) closed.push(init.signal)
++      return new Promise<Response>((_, reject) =>
++        init?.signal?.addEventListener("abort", () => reject(new Error("abort"))),
++      )
++    }) as unknown as typeof fetch
++    const close = new AbortController()
++    const started = performance.now()
++    const pending = fetchQuota({ key: "llave", signal: close.signal, request: listen })
++    close.abort()
++    expect(await pending).toBeUndefined()
++    expect(closed.map((item) => item.aborted)).toEqual([true])
++    expect(performance.now() - started).toBeLessThan(1_000)
++  })
++
++  test("el plazo es de 3 segundos", async () => {
++    let signal: AbortSignal | undefined
++    const started = performance.now()
++    const value = await fetchQuota({
++      key: "llave",
++      request: ((_url: string, init?: RequestInit) => {
++        signal = init?.signal ?? undefined
++        return new Promise<Response>(() => {})
++      }) as unknown as typeof fetch,
++    })
++    const elapsed = performance.now() - started
++    expect(value).toBeUndefined()
++    expect(signal?.aborted).toBe(true)
++    expect(elapsed).toBeGreaterThanOrEqual(2_900)
++    expect(elapsed).toBeLessThan(6_000)
++  }, 10_000)
++})
++
++describe("SOLUCODE cupo de Claude: un pedido a la vez", () => {
++  test("lo que se pide mientras uno corre sale una sola vez, al terminar", async () => {
++    const loads = deferred()
++    const values: (ClaudeQuota | undefined)[] = []
++    const poller = createQuotaPoller({ load: loads.load, set: (value) => values.push(value) })
++    poller.refresh()
++    poller.refresh()
++    poller.refresh()
++    expect(loads.loads.length).toBe(1)
++    loads.loads[0].resolve(quota)
++    await settle()
++    expect(loads.loads.length).toBe(2)
++    poller.refresh()
++    expect(loads.loads.length).toBe(2)
++    loads.loads[1].resolve(undefined)
++    await settle()
++    expect(loads.loads.length).toBe(3)
++    loads.loads[2].resolve(quota)
++    await settle()
++    expect(loads.loads.length).toBe(3)
++    expect(loads.most()).toBe(1)
++    expect(values).toEqual([quota, undefined, quota])
++  })
++
++  test("respuestas que terminan juntas no abren pedidos en paralelo", async () => {
++    const loads = deferred()
++    const events = bus()
++    const stop = startClaudeQuota({ on: events.on, load: loads.load, intervalMs: 60_000 })
++    try {
++      for (const type of QUOTA_EVENTS) events.emit(type)
++      for (const type of QUOTA_EVENTS) events.emit(type)
++      expect(loads.loads.length).toBe(1)
++      loads.loads[0].resolve(quota)
++      await settle()
++      expect(loads.loads.length).toBe(2)
++      loads.loads[1].resolve(quota)
++      await settle()
++      expect(loads.loads.length).toBe(2)
++      expect(loads.most()).toBe(1)
++    } finally {
++      stop()
++    }
++  })
++
++  test("cerrar corta el pedido en curso y deja de pedir", async () => {
++    const loads = deferred()
++    const values: (ClaudeQuota | undefined)[] = []
++    const poller = createQuotaPoller({ load: loads.load, set: (value) => values.push(value) })
++    poller.refresh()
++    poller.refresh()
++    expect(loads.signals[0].aborted).toBe(false)
++    poller.stop()
++    expect(loads.signals[0].aborted).toBe(true)
++    loads.loads[0].resolve(quota)
++    await settle()
++    poller.refresh()
++    expect(loads.loads.length).toBe(1)
++    expect(values).toEqual([])
++  })
++})
++
++describe("SOLUCODE cupo de Claude: cuándo se pide", () => {
++  test("al abrir, al terminar cada respuesta y cada 2 minutos", async () => {
++    expect(REFRESH_MS).toBe(120_000)
++    let calls = 0
++    const events = bus()
++    const stop = startClaudeQuota({
++      on: events.on,
++      load: async () => {
++        calls++
++        return quota
++      },
++      intervalMs: 60_000,
++    })
++    try {
++      expect(calls).toBe(1)
++      await settle()
++      expect(claudeQuota()).toEqual(quota)
++      for (const type of QUOTA_EVENTS) {
++        events.emit(type)
++        await settle()
++      }
++      expect(calls).toBe(4)
++      events.emit("session.execution.started")
++      await settle()
++      expect(calls).toBe(4)
++    } finally {
++      stop()
++    }
++    expect(claudeQuota()).toBeUndefined()
++    expect(events.listeners()).toBe(0)
++
++    let ticks = 0
++    const timed = startClaudeQuota({
++      on: bus().on,
++      load: async () => {
++        ticks++
++        return quota
++      },
++      intervalMs: 20,
++    })
++    await Bun.sleep(110)
++    timed()
++    const seen = ticks
++    expect(seen).toBeGreaterThanOrEqual(3)
++    await Bun.sleep(60)
++    expect(ticks).toBe(seen)
++  })
++})
++
++// La pantalla de inicio de verdad, con un router falso que contesta /api/v1/uso.
++const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
++const app = (url: URL) => {
++  if (url.pathname === "/api/agent")
++    return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
++  if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })
++  if (url.pathname === "/api/model")
++    return json({ location, data: [{ id: "model", providerID: "demo", name: "Demo Model", variants: [] }] })
++  return undefined
++}
++const row = (frame: string, text: string) => frame.split("\n").findIndex((line) => line.includes(text))
++
++async function withRouter<T>(
++  answer: () => unknown,
++  run: (router: { asked: (string | null)[]; most: () => number }) => Promise<T>,
++) {
++  const asked: (string | null)[] = []
++  let active = 0
++  let most = 0
++  const server = Bun.serve({
++    port: 0,
++    async fetch(request) {
++      // El saludo de la pantalla de inicio también le pregunta al router: aquí cuenta solo el cupo.
++      if (new URL(request.url).pathname !== "/api/v1/uso") return new Response("no", { status: 404 })
++      asked.push(request.headers.get("authorization"))
++      active++
++      most = Math.max(most, active)
++      await Bun.sleep(20)
++      active--
++      return json(answer())
++    },
++  })
++  process.env.ROUTER_LLAVE = "llave-ana"
++  process.env.SOLUCODE_ROUTER_URL = server.url.toString()
++  try {
++    return await run({ asked, most: () => most })
++  } finally {
++    delete process.env.ROUTER_LLAVE
++    delete process.env.SOLUCODE_ROUTER_URL
++    await server.stop(true)
++  }
++}
++
++const ended = (seq: number) => ({
++  id: `evt_done_${seq}`,
++  type: "session.execution.succeeded" as const,
++  durable: { aggregateID: "ses_otra", seq, version: 1 },
++  created: seq,
++  data: { sessionID: "ses_otra" },
++})
++
++describe("SOLUCODE cupo de Claude en la pantalla", () => {
++  test("se ve junto al modelo, cambia al terminar una respuesta y no mueve el texto", async () => {
++    let body: unknown = uso(cupo())
++    await withRouter(
++      () => body,
++      async (router) => {
++        await using setup = await createAppFixture({ width: 100, height: 30, fetch: app })
++        await setup.ready
++        const first = await setup.waitForFrame(
++          (frame) => frame.includes("Demo Model") && frame.includes("Cupo Claude hoy: 65%"),
++        )
++        const line = row(first, "Demo Model")
++        expect(row(first, "Cupo Claude hoy: 65%")).toBe(line)
++
++        body = uso(cupo({ restante_pct: 0, en_respaldo: true, gastado_usd: 10 }))
++        for (let seq = 1; seq <= 3; seq++) setup.events.emit(ended(seq) as never)
++        const out = await setup.waitForFrame((frame) => frame.includes("Cupo Claude: sigue con Liviano hasta mañana"))
++        expect(row(out, "Demo Model")).toBe(line)
++        expect(row(out, "sigue con Liviano")).toBe(line)
++        expect(out).not.toContain("0%")
++        expect(out.split("\n").length).toBe(first.split("\n").length)
++
++        body = uso()
++        setup.events.emit(ended(4) as never)
++        const gone = await setup.waitForFrame((frame) => frame.includes("Demo Model") && !frame.includes("Cupo Claude"))
++        expect(row(gone, "Demo Model")).toBe(line)
++
++        expect(router.asked.length).toBeGreaterThanOrEqual(3)
++        expect(new Set(router.asked)).toEqual(new Set(["Bearer llave-ana"]))
++        expect(router.most()).toBe(1)
++      },
++    )
++  })
++
++  test.each([
++    [100, "Build · Demo Model Demo", "Cupo Claude hoy: 65%"],
++    [48, "Build · Demo Model Demo", "Claude: 65%"],
++    [26, "Demo Model", undefined],
++  ] as const)("a %i columnas el cupo no le quita espacio al modelo", async (width, model, quota) => {
++    await withRouter(
++      () => uso(cupo()),
++      async (router) => {
++        await using setup = await createAppFixture({ width, height: 30, fetch: app })
++        await setup.ready
++        await setup.waitForFrame((frame) => frame.includes(model) && (!quota || frame.includes(quota)))
++        // Sin espacio, el cupo no llega a verse: se espera a que el router conteste y se dibuja otra vez.
++        while (router.asked.length === 0) await Bun.sleep(10)
++        await Bun.sleep(150)
++        await setup.renderOnce()
++        const line = setup
++          .captureCharFrame()
++          .split("\n")
++          .find((line) => line.includes("Demo Model"))
++        expect(line).toContain(model)
++        expect(["Cupo Claude hoy: 65%", "Claude: 65%"].find((text) => line?.includes(text))).toBe(quota)
++        if (!quota) expect(line).not.toContain("Claude")
++      },
++    )
++  })
++})
+diff --git a/packages/tui/test/greeting.test.tsx b/packages/tui/test/greeting.test.tsx
+index 815ad8d..58096ba 100644
+--- a/packages/tui/test/greeting.test.tsx
++++ b/packages/tui/test/greeting.test.tsx
+@@ -96,6 +96,8 @@ async function homeFrame(input: { router: boolean }, until: (frame: string) => b
+       asked.push(request.headers.get("authorization"))
+       return json({ texto: phrase })
+     }
++    // SOLUCODE: al abrir también se pide el cupo de Claude al router (cupo.test.ts).
++    if (url.pathname === "/api/v1/uso") return json({})
+     if (url.pathname === "/api/fs/list") return json({ location, data: [] })
+     if (url.pathname === "/api/shell") return json({ location, data: [] })
+     if (url.pathname === "/api/location") return json(location)
+diff --git a/packages/tui/test/preload.ts b/packages/tui/test/preload.ts
+index d5b2f60..32b6cf1 100644
+--- a/packages/tui/test/preload.ts
++++ b/packages/tui/test/preload.ts
+@@ -3,6 +3,7 @@ import { afterEach } from "bun:test"
+ import { takeDraft } from "../src/component/prompt/draft-stash"
+ import { resetGreeting } from "../src/component/greeting-client"
+ import { resetTips } from "../src/component/tips-client"
++import { resetClaudeQuota } from "../src/component/cupo-client"
+ 
+ // SOLUCODE: las pruebas nunca le piden el saludo al router de verdad, aunque el equipo tenga la llave puesta.
+ delete process.env.ROUTER_LLAVE
+@@ -13,6 +14,7 @@ afterEach(() => {
+   takeDraft(undefined)
+   resetGreeting()
+   resetTips()
++  resetClaudeQuota()
+ })
+ 
+ // Workaround: OpenTUI's test renderer can read a frame while the native writer is still flushing
