@@ -766,7 +766,7 @@ index 0000000..ab96788
 +
 +  test.each([
 +    [100, "Build · Demo Model Demo", "Cupo hoy: 65%"],
-+    [48, "Build · Demo Model Demo", "Cupo: 65%"],
++    [44, "Build · Demo Model Demo", "Cupo: 65%"],
 +    [26, "Demo Model", undefined],
 +  ] as const)("a %i columnas el cupo no le quita espacio al modelo", async (width, model, quota) => {
 +    await withRouter(
