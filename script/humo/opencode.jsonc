@@ -1,0 +1,33 @@
+{
+  "share": "disabled",
+  "update": "auto",
+  "model": "router/normal",
+  "small_model": "router/normal",
+  "providers": {
+    "router": {
+      "name": "Solutoria",
+      "package": "@opencode/ai/providers/anthropic-compatible",
+      "settings": {
+        "baseURL": "https://router.conversus.digital/api/v1",
+        "apiKey": "{env:ROUTER_LLAVE}"
+      },
+      "headers": { "Authorization": "Bearer {env:ROUTER_LLAVE}" },
+      "models": {
+        "normal": { "name": "Modelo Normal", "variants": [] },
+        "pro":    { "name": "Modelo Pro", "variants": [] },
+        "liviano": {
+          "name": "Modelo Liviano",
+          "variants": [],
+          "limit": { "context": 1000000, "output": 65536 },
+          "compatibility": { "requireSignature": false }
+        }
+      }
+    }
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "router", "effect": "allow" },
+    { "action": "integration.use", "resource": "opencode", "effect": "deny" },
+    { "action": "integration.connect", "resource": "opencode", "effect": "deny" }
+  ]
+}
