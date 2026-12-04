@@ -73,4 +73,7 @@ echo "Modelo Liviano aplicado con parches/liviano.patch"
 git apply --check "$raiz/parches/cache.patch"
 git apply "$raiz/parches/cache.patch"
 echo "caché por orden aplicada con parches/cache.patch"
+git apply --check "$raiz/parches/cupo.patch"
+git apply "$raiz/parches/cupo.patch"
+echo "cupo diario de Claude aplicado con parches/cupo.patch"
 git --no-pager diff --stat
