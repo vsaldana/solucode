@@ -484,13 +484,16 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - `script/humo.mjs` es la prueba de humo: corre de verdad el `solucode.exe` de un ZIP, en Windows, sin dependencias y sin salir a internet. Cada instalación de prueba vive en una carpeta temporal propia (perfil, AppData, ProgramData, base y puerto del servicio), así que no toca el SOLUCODE del equipo. Revisa, en orden:
   - el ZIP con las reglas del actualizador (la huella y tres archivos planos) y `--version` dentro de su plazo;
   - el servicio: dice su versión, pide contraseña y no atiende a un navegador;
+  - el ejecutable instalado en `%LOCALAPPDATA%\solucode`, como lo deja el instalador: solo desde esa ruta se sabe instalado y hace lo que hace en cada equipo (toma un candado antes de conectarse al servicio, y el servicio conserva un enlace a su imagen). Lo que sigue corre desde ahí;
   - con la configuración que deja el instalador del router, `models` lista solo los tres modelos del router;
   - una consulta completa contra un router falso: llega con el `User-Agent` `opencode/<canal>/<versión>/cli` y con la llave, que es lo que el router lee, y la respuesta sale por la terminal;
   - la herramienta de comandos: el modelo falso pide un comando y recibe su salida;
-  - la actualización desde el release anterior: la terminal nueva habla con el servicio anterior, que es lo que le pasa a quien se actualiza con otra terminal abierta, y después el servicio nuevo abre la base que dejó el anterior, con sus sesiones.
+  - la actualización desde el release anterior: con el servicio anterior abierto, el ejecutable instalado se cambia como lo cambia el actualizador y la terminal nueva habla con ese servicio, que es lo que le pasa a quien se actualiza con otra terminal abierta. Después el servicio nuevo abre la base que dejó el anterior, con sus sesiones.
 
   A mano: `node script/humo.mjs --zip <zip> --version <versión> [--anterior <zip del release anterior>]`. El entorno de la prueba pasa solo las variables del sistema: OpenCode toma por proveedor cualquier llave que encuentre en el entorno.
-- `.github/workflows/humo.yml` la corre en `windows-latest`: con el ZIP de una corrida de `compilar`, contra un release ya publicado (`gh workflow run humo -f tag=v<versión>-solucode.<n>`) y en los PR que cambian la prueba. Usa la configuración que entrega hoy `instalar.ps1` en producción y avisa si `script/humo/opencode.jsonc`, su copia, quedó atrás.
+
+  Con `--repartida` es otra corrida, de un solo paso, para después de promover la versión en el router: instala el release anterior en una carpeta propia y le pide `upgrade`. Ese ejecutable lee el manifiesto de producción, baja el ZIP, valida su huella y se reemplaza, que es lo que le pasa a cada equipo. Es la única corrida que sale a internet, y no usa llave: `node script/humo.mjs --repartida --anterior <zip del release anterior> --version <versión> [--sha256 <huella>]`.
+- `.github/workflows/humo.yml` la corre en `windows-latest`: con el ZIP de una corrida de `compilar`, contra un release ya publicado (`gh workflow run humo -f tag=v<versión>-solucode.<n>`) y en los PR que cambian la prueba. Usa la configuración que entrega hoy `instalar.ps1` en producción y avisa si `script/humo/opencode.jsonc`, su copia, quedó atrás. Con `-f repartida=true` corre solo el paso de `--repartida`, desde el release anterior al del tag.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode, en tres trabajos: compilar (Linux) arma el ZIP, humo (Windows) lo prueba y publicar lo sube. Nada se publica sin la prueba de humo.
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
   - a mano compila y prueba sin publicar, y muestra las notas que publicaría;
@@ -553,6 +556,7 @@ El 04-12-2026 el paso de 2.4.2 a 2.4.4 tomó cuatro rondas de CI. De los 19 parc
 
    Ese equipo es el único ensayo posible: después del paso 9 la recibe todo el equipo.
 9. **Repártela.** En conversusgo, `versionSolucode` y `sha256Solucode` en `apps/router/actualizacion.go`, con la huella de `SHA256SUMS`. Desde que se despliega, cada terminal abierta la baja sola en diez minutos, y no hay vuelta atrás a la versión anterior de OpenCode: el canal solo acepta versiones mayores.
+10. **Comprueba que llega.** Con el cambio ya desplegado, `gh workflow run humo -f tag=v<nueva>-solucode.1 -f repartida=true`: el release anterior, instalado en una carpeta propia, tiene que actualizarse solo con el manifiesto y la descarga de producción. Si la versión o la huella quedaron mal copiadas en el paso 9, ninguna terminal puede actualizarse, y esto lo muestra en un minuto. Se arregla con otro despliegue del router, no con otro release.
 
 El exe no está firmado con Authenticode: el de OpenCode lo firma OpenCode, y esta compilación no tiene su certificado.
 

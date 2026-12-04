@@ -6,27 +6,40 @@
 //        [--instalador <instalar.ps1 del router> | --configuracion <opencode.jsonc>]
 //        [--exe <solucode.exe ya extraído>] [--conserva]
 //
+//   node script/humo.mjs --repartida --anterior <zip del release anterior> --version <2.4.4-solucode.2>
+//        [--sha256 <huella del ZIP publicado>]
+//
 // Qué revisa, en orden:
 //   zip            la huella, y lo mismo que exige el actualizador de quien ya tiene SOLUCODE: tres archivos planos
 //                  (solucode.exe, LICENSE, NOTICE) y un ejecutable de Windows.
 //   version        --version dice exactamente «solucode v<versión> (Solutoria)», dentro del plazo del actualizador.
 //   ayuda          --help responde.
 //   servicio       el servicio arranca, dice su versión, pide contraseña y no atiende a un navegador.
+//   instalacion    el ejecutable queda en %LOCALAPPDATA%\solucode, como lo deja el instalador, y desde ahí corre lo
+//                  que sigue: solo en esa ruta se sabe instalado y hace lo que hace en cada equipo. El servicio de
+//                  fondo arranca y conserva un enlace a su imagen.
 //   modelos        con la configuración que deja el instalador del router, «models» lista solo los del router.
 //   consulta       una consulta completa contra un router falso: llega con el User-Agent y la llave que el router
 //                  espera, y la respuesta sale por la terminal.
 //   herramienta    el modelo falso pide correr un comando y recibe su salida: la herramienta de comandos funciona.
-//   actualizacion  (con --anterior) lo que le pasa a quien se actualiza con otra terminal abierta: la terminal nueva
-//                  habla con el servicio anterior; después el servicio nuevo abre la base que dejó el anterior.
+//   actualizacion  (con --anterior) lo que le pasa a quien se actualiza con otra terminal abierta: el ejecutable
+//                  instalado se cambia con el servicio anterior abierto, como lo cambia el actualizador; la terminal
+//                  nueva habla con ese servicio; después el servicio nuevo abre la base que dejó el anterior.
 //
-// Nada sale a internet: el router es falso y la llave, inventada. Cada instalación de prueba vive en una carpeta
-// temporal propia (perfil, AppData, ProgramData, base de datos), sin tocar el SOLUCODE instalado en el equipo.
+// Con --repartida es otra corrida, de un solo paso, para después de promover la versión en el router:
+//   repartida      quien tiene el release anterior la recibe: el ejecutable anterior, instalado en una carpeta propia,
+//                  lee el manifiesto de producción, baja el ZIP, valida su huella y se reemplaza con «upgrade».
+//
+// Nada sale a internet: el router es falso y la llave, inventada. La excepción es --repartida, que lee el manifiesto
+// público del router y baja el release, sin llave. Cada instalación de prueba vive en una carpeta temporal propia
+// (perfil, AppData, ProgramData, base de datos), sin tocar el SOLUCODE instalado en el equipo.
 // No trae dependencias: corre con el Node del runner.
 
 import { spawn, spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
+import https from "node:https"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -39,6 +52,7 @@ const args = (() => {
     const nombre = lista[i]
     if (!nombre.startsWith("--")) fallar(`argumento no esperado: ${nombre}`)
     if (nombre === "--conserva") out.conserva = true
+    else if (nombre === "--repartida") out.repartida = true
     else out[nombre.slice(2)] = lista[++i]
   }
   return out
@@ -49,22 +63,29 @@ function fallar(mensaje) {
   console.error(
     "uso: node script/humo.mjs --zip <zip> --version <versión> [--sha256 <huella>] [--anterior <zip>] [--instalador <instalar.ps1> | --configuracion <archivo>] [--exe <exe>] [--conserva]",
   )
+  console.error("     node script/humo.mjs --repartida --anterior <zip> --version <versión> [--sha256 <huella>]")
   process.exit(2)
 }
 
 if (!args.version || !/^\d+\.\d+\.\d+-solucode\.\d+$/.test(args.version))
   fallar("falta --version, con la forma 2.4.4-solucode.1")
-if (!args.zip && !args.exe) fallar("falta --zip (o --exe)")
+if (args.repartida) {
+  if (!args.anterior) fallar("--repartida necesita --anterior: el ZIP del release desde el que se actualiza")
+} else if (!args.zip && !args.exe) fallar("falta --zip (o --exe)")
 
 const aqui = path.dirname(fileURLToPath(import.meta.url))
 const windows = process.platform === "win32"
-const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "solucode-humo-"))
+// La carpeta temporal, con su nombre largo: en un runner de GitHub %TEMP% viene en la forma corta de Windows
+// (C:\Users\RUNNER~1\…), y el actualizador compara %LOCALAPPDATA% con la ruta larga del ejecutable que corre.
+const raiz = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "solucode-humo-"))
 const llave = `humo-${randomBytes(12).toString("hex")}`
 // El mismo molde con que el router lee la versión y el cliente (apps/router/version_minima.go de conversusgo).
 const agenteRouter =
   /^opencode\/[A-Za-z0-9._-]{1,40}\/([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-solucode\.[0-9]{1,6})?)\/([A-Za-z0-9._-]{1,40})$/
 // El plazo que el actualizador le da a «--version» del ejecutable que acaba de bajar.
 const plazoVersion = 30_000
+// El manifiesto que consulta toda terminal instalada (manifestURL en packages/cli/src/services/solucode-updater.ts).
+const manifiestoRouter = "https://router.conversus.digital/solucode/actualizacion.json"
 const resultados = []
 const notas = []
 
@@ -246,7 +267,7 @@ function bien(resultado, que) {
  */
 function pedir(url, cabeceras = {}) {
   return new Promise((resolve, reject) => {
-    const peticion = http.get(url, { headers: cabeceras, timeout: 30_000 }, (respuesta) => {
+    const peticion = (url.startsWith("https:") ? https : http).get(url, { headers: cabeceras, timeout: 30_000 }, (respuesta) => {
       const partes = []
       respuesta.on("data", (d) => partes.push(d))
       respuesta.on("end", () => resolve({ status: respuesta.statusCode, texto: Buffer.concat(partes).toString("utf8") }))
@@ -445,20 +466,75 @@ function instalarConfiguracion(casa, router) {
 }
 
 /**
- * Una instalación de prueba con la configuración del instalador. El servicio de fondo de SOLUCODE usa un puerto
+ * Una instalación de prueba como la deja el instalador del router: el ejecutable en %LOCALAPPDATA%\solucode y la
+ * configuración en %ProgramData%. Solo desde esa ruta el ejecutable se sabe instalado (SolucodeUpdater.installed), y
+ * entonces hace lo que hace en cada equipo: toma un candado antes de conectarse al servicio, y el servicio conserva
+ * otro enlace a su imagen para que el ejecutable se pueda reemplazar. El servicio de fondo de SOLUCODE usa un puerto
  * fijo del equipo: aquí va en uno libre, para no chocar con otra instalación de prueba ni con el SOLUCODE de quien
  * corre esto en su PC.
  */
-async function instalacion(nombre, router, exe) {
+async function instalacion(nombre, router, origen) {
   const casa = path.join(raiz, nombre)
   const env = entorno(casa)
   instalarConfiguracion(casa, router)
+  const carpeta = path.join(env.LOCALAPPDATA, "solucode")
+  fs.mkdirSync(carpeta, { recursive: true })
+  const exe = path.join(carpeta, "solucode.exe")
+  fs.copyFileSync(origen, exe)
+  if (!windows) fs.chmodSync(exe, 0o755)
   const proyecto = path.join(casa, "proyecto")
   fs.mkdirSync(proyecto, { recursive: true })
   fs.writeFileSync(path.join(proyecto, "LEEME.txt"), "Proyecto de la prueba de humo de SOLUCODE.\n")
   const puerto = await puertoLibre()
   bien(await correr(exe, ["service", "set", "port", String(puerto)], { env, cwd: proyecto }), "service set port")
-  return { casa, env, proyecto, puerto }
+  return { casa, env, proyecto, puerto, exe, carpeta }
+}
+
+/**
+ * El enlace a su propia imagen que el servicio instalado deja junto al ejecutable mientras corre (RetainedImage, en
+ * packages/cli/src/server-process.ts). Que esté dice dos cosas: que el ejecutable se reconoció instalado, y que
+ * reemplazarlo con el servicio abierto no deja a Windows sin poder borrar la imagen anterior.
+ */
+function exigirImagenConservada(sitio, pid) {
+  if (!windows) return
+  const nombres = fs.readdirSync(sitio.carpeta)
+  exigir(
+    nombres.some((nombre) => new RegExp(`^opencode-service-${pid}-[0-9a-f]+\\.exe$`).test(nombre)),
+    `el servicio de fondo (pid ${pid}) no dejó el enlace a su imagen en ${sitio.carpeta} (hay: ${nombres.join(", ")}): el ejecutable no se reconoció instalado, o cambió la forma en que el servicio deja reemplazable su imagen`,
+  )
+}
+
+/**
+ * Cambia el ejecutable instalado como lo hace el actualizador (replace, en solucode-updater.ts), con lo que esté
+ * corriendo: primero encima y, si Windows no deja porque la imagen está en uso, moviendo antes la anterior.
+ */
+function reemplazar(origen, ejecutable) {
+  const carpeta = path.dirname(ejecutable)
+  const candidato = path.join(carpeta, `.solucode-update-${randomBytes(4).toString("hex")}.exe`)
+  fs.copyFileSync(origen, candidato)
+  if (!windows) fs.chmodSync(candidato, 0o755)
+  const respaldo = path.join(carpeta, `opencode-upgrade-${process.pid}-${randomBytes(4).toString("hex")}.exe`)
+  fs.linkSync(ejecutable, respaldo)
+  let como = "encima del anterior"
+  try {
+    fs.renameSync(candidato, ejecutable)
+  } catch {
+    como = "moviendo antes el anterior"
+    fs.rmSync(respaldo)
+    fs.renameSync(ejecutable, respaldo)
+    try {
+      fs.renameSync(candidato, ejecutable)
+    } catch (error) {
+      fs.renameSync(respaldo, ejecutable)
+      throw new Error(
+        `con el servicio anterior abierto, Windows no permitió cambiar el ejecutable (${error.message}): la actualización automática no se podría instalar`,
+      )
+    }
+  }
+  try {
+    fs.rmSync(respaldo, { force: true })
+  } catch {}
+  return como
 }
 
 /** Revisa con qué llegó una consulta al router: es el contrato de version_minima.go y de la configuración. */
@@ -515,7 +591,53 @@ async function detenerServicio(exe, sitio) {
 
 // ---------- los pasos ----------
 
+/**
+ * Después de promover la versión en el router: ¿la recibe quien tiene la anterior? Es lo único que recorre el camino
+ * de verdad, con el manifiesto y la descarga de producción. Si la huella de apps/router/actualizacion.go quedó mal
+ * copiada, ninguna terminal puede actualizarse: aquí se ve en un minuto.
+ */
+async function repartida() {
+  const version = args.version
+  await paso("repartida", async () => {
+    exigir(windows, "el actualizador de SOLUCODE solo existe en Windows")
+    const publicado = await pedir(manifiestoRouter, { "User-Agent": "solucode-humo" })
+    exigir(publicado.status === 200, `${manifiestoRouter} respondió ${publicado.status}\n${recorte(publicado.texto, 300)}`)
+    const manifiesto = JSON.parse(publicado.texto)
+    exigir(
+      manifiesto.version === version,
+      `el router reparte la ${manifiesto.version} y se esperaba la ${version}: ¿ya se desplegó el cambio de apps/router/actualizacion.go?`,
+    )
+    if (args.sha256)
+      exigir(
+        manifiesto.sha256 === args.sha256.toLowerCase(),
+        `el router publica la huella ${manifiesto.sha256} y el ZIP del release tiene ${args.sha256}: nadie podría actualizarse`,
+      )
+    const casa = path.join(raiz, "repartida")
+    // Sin llave y sin la variable que apaga la actualización: lo que tiene cualquier equipo con SOLUCODE instalado.
+    const env = entorno(casa, { ROUTER_LLAVE: undefined, OPENCODE_DISABLE_AUTOUPDATE: undefined })
+    // El actualizador solo se activa en %LOCALAPPDATA%\solucode\solucode.exe: ahí queda el release anterior.
+    const exe = extraer(path.resolve(args.anterior), path.join(env.LOCALAPPDATA, "solucode")).exe
+    const dice = async (que) => bien(await correr(exe, ["--version"], { env, cwd: casa, plazo: 120_000 }), que).stdout.trim()
+    const antes = /^solucode v(\d+\.\d+\.\d+(?:-solucode\.\d+)?)\s/.exec(await dice("--version del anterior"))?.[1]
+    exigir(antes, "el ejecutable anterior no dice su versión")
+    exigir(antes !== version, `el anterior ya es la ${version}: no hay actualización que probar`)
+    const sube = await correr(exe, ["upgrade"], { env, cwd: casa, plazo: 10 * 60_000 })
+    bien(sube, "upgrade")
+    const ahora = await dice("--version después de actualizar")
+    exigir(
+      ahora === `solucode v${version} (Solutoria)`,
+      `después de «upgrade» el ejecutable dice «${ahora}» y se esperaba la ${version}\n--- upgrade\n${recorte(sube.stdout)}`,
+    )
+    const otra = bien(await correr(exe, ["upgrade"], { env, cwd: casa, plazo: 180_000 }), "upgrade, segunda vez")
+    exigir(otra.stdout.includes("ya está al día"), `con la versión nueva, «upgrade» no dice que está al día:\n${recorte(otra.stdout)}`)
+    notas.push(`manifiesto del router: versión ${manifiesto.version}, sha256 ${manifiesto.sha256}`)
+    notas.push(`de ${antes} a ${version}: «upgrade» tardó ${(sube.ms / 1000).toFixed(1)} s en bajar, validar y reemplazar`)
+    return `la ${antes} se actualizó sola a la ${version} con el manifiesto y la descarga de producción`
+  })
+}
+
 async function principal() {
+  if (args.repartida) return repartida()
   const version = args.version
   let exe = args.exe ? path.resolve(args.exe) : undefined
 
@@ -606,16 +728,17 @@ async function principal() {
   try {
     const instalada = await paso("instalacion", async () => {
       limpia = await instalacion("limpia", router, exe)
-      bien(await correr(exe, ["service", "start"], { env: limpia.env, cwd: limpia.proyecto }), "service start")
-      const datos = await info(exe, limpia)
+      bien(await correr(limpia.exe, ["service", "start"], { env: limpia.env, cwd: limpia.proyecto }), "service start")
+      const datos = await info(limpia.exe, limpia)
       exigir(datos.version === version, `el servicio de fondo dice la versión ${datos.version} y se esperaba ${version}`)
+      exigirImagenConservada(limpia, datos.pid)
       limpia.pid = datos.pid
-      return `servicio de fondo en el puerto ${limpia.puerto}, versión ${datos.version}`
+      return `instalado en %LOCALAPPDATA%\\solucode, servicio de fondo en el puerto ${limpia.puerto}, versión ${datos.version}`
     })
     if (!instalada) return
 
     await paso("modelos", async () => {
-      const salida = bien(await correr(exe, ["models"], { env: limpia.env, cwd: limpia.proyecto }), "models")
+      const salida = bien(await correr(limpia.exe, ["models"], { env: limpia.env, cwd: limpia.proyecto }), "models")
       const lista = salida.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).sort()
       const esperados = ["router/liviano", "router/normal", "router/pro"]
       exigir(
@@ -626,19 +749,19 @@ async function principal() {
     })
 
     await paso("consulta", async () => {
-      const { salida, nuevas } = await consultar(exe, limpia, router, "HUMO-TEXTO: responde cualquier cosa")
+      const { salida, nuevas } = await consultar(limpia.exe, limpia, router, "HUMO-TEXTO: responde cualquier cosa")
       const agente = revisarConsulta(nuevas[0], version)
       for (const peticion of nuevas) revisarConsulta(peticion, version)
       exigir(salida.stdout.includes(`${router.marca}-texto`), `la respuesta del router no salió por la terminal:\n${recorte(salida.stdout)}`)
       const modelos = [...new Set(nuevas.map((p) => p.cuerpo?.model))].join(", ")
-      const datos = await info(exe, limpia)
+      const datos = await info(limpia.exe, limpia)
       exigir(datos.pid === limpia.pid, "después de la consulta hay otro servicio de fondo: no usó el que había")
       notas.push(`consulta: ${salida.ms} ms; User-Agent «${agente}»; modelos pedidos: ${modelos}`)
       return `${nuevas.length} consulta(s) al router con «${agente}»`
     })
 
     await paso("herramienta", async () => {
-      const { salida, nuevas } = await consultar(exe, limpia, router, "HUMO-HERRAMIENTA: corre el comando que te pidan", ["--auto"])
+      const { salida, nuevas } = await consultar(limpia.exe, limpia, router, "HUMO-HERRAMIENTA: corre el comando que te pidan", ["--auto"])
       const conResultado = nuevas.find((p) =>
         (p.cuerpo?.messages ?? []).some((m) => Array.isArray(m.content) && m.content.some((parte) => parte?.type === "tool_result")),
       )
@@ -657,56 +780,66 @@ async function principal() {
       return `el comando corrió y su salida volvió al modelo (${herramientas.length} herramientas ofrecidas)`
     })
   } finally {
-    if (limpia) await detenerServicio(exe, limpia)
+    if (limpia) await detenerServicio(limpia.exe, limpia)
   }
 
   if (args.anterior) {
     let mezcla
     try {
       await paso("actualizacion", async () => {
-        const viejo = extraer(path.resolve(args.anterior), path.join(raiz, "anterior")).exe
-        mezcla = await instalacion("actualizacion", router, viejo)
-        const dice = bien(await correr(viejo, ["--version"], { env: mezcla.env, cwd: mezcla.proyecto, plazo: 120_000 }), "--version del anterior").stdout.trim()
-        const versionAnterior = /^solucode v(\d+\.\d+\.\d+(?:-solucode\.\d+)?)\s/.exec(dice)?.[1]
-        exigir(versionAnterior, `el ejecutable anterior dice «${dice}»`)
+        const anterior = extraer(path.resolve(args.anterior), path.join(raiz, "anterior")).exe
+        // La misma instalación para las dos versiones: el ejecutable instalado cambia y lo demás queda.
+        mezcla = await instalacion("actualizacion", router, anterior)
+        const instalado = mezcla.exe
+        const dice = async (que) => bien(await correr(instalado, ["--version"], { env: mezcla.env, cwd: mezcla.proyecto, plazo: 120_000 }), que).stdout.trim()
+        const versionAnterior = /^solucode v(\d+\.\d+\.\d+(?:-solucode\.\d+)?)\s/.exec(await dice("--version del anterior"))?.[1]
+        exigir(versionAnterior, "el ejecutable anterior no dice su versión")
         exigir(versionAnterior !== version, `el anterior y el nuevo son la misma versión (${version}): no hay actualización que probar`)
         // 1. Quien tenía la versión anterior: su servicio queda de fondo, con su base.
-        bien(await correr(viejo, ["service", "start"], { env: mezcla.env, cwd: mezcla.proyecto }), "service start del anterior")
-        await consultar(viejo, mezcla, router, "HUMO-TEXTO: sesión de la versión anterior")
-        const antes = await info(viejo, mezcla)
+        bien(await correr(instalado, ["service", "start"], { env: mezcla.env, cwd: mezcla.proyecto }), "service start del anterior")
+        await consultar(instalado, mezcla, router, "HUMO-TEXTO: sesión de la versión anterior")
+        const antes = await info(instalado, mezcla)
         exigir(antes.version === versionAnterior, `el servicio anterior dice ${antes.version}`)
-        const deAntes = await sesiones(viejo, mezcla)
+        exigirImagenConservada(mezcla, antes.pid)
+        const deAntes = await sesiones(instalado, mezcla)
         exigir(deAntes.length === 1, `la versión anterior dejó ${deAntes.length} sesiones y se esperaba 1`)
-        // 2. Llega la versión nueva con ese servicio vivo: la terminal nueva habla con el servicio anterior.
-        const mezclado = await info(exe, mezcla)
+        // 2. Llega la versión nueva con ese servicio vivo: el ejecutable se cambia como lo cambia el actualizador, y
+        //    la terminal nueva habla con el servicio anterior.
+        const como = reemplazar(exe, instalado)
+        const nueva = await dice("--version después de cambiar el ejecutable")
+        exigir(nueva === `solucode v${version} (Solutoria)`, `después de cambiar el ejecutable, --version dice «${nueva}» y se esperaba la ${version}`)
+        const mezclado = await info(instalado, mezcla)
         exigir(
           mezclado.version === versionAnterior && mezclado.pid === antes.pid,
           `se esperaba que la versión nueva usara el servicio anterior (${versionAnterior}, pid ${antes.pid}) y usó ${mezclado.version}, pid ${mezclado.pid}`,
         )
-        const cruzada = await consultar(exe, mezcla, router, "HUMO-TEXTO: terminal nueva con el servicio anterior")
+        const cruzada = await consultar(instalado, mezcla, router, "HUMO-TEXTO: terminal nueva con el servicio anterior")
         exigir(cruzada.salida.stdout.includes(`${router.marca}-texto`), `la terminal nueva no mostró la respuesta con el servicio anterior:\n${recorte(cruzada.salida.stdout)}`)
-        const mezcladas = await sesiones(exe, mezcla)
+        const mezcladas = await sesiones(instalado, mezcla)
         exigir(
           mezcladas.length === 2 && deAntes.every((id) => mezcladas.includes(id)),
           `con el servicio anterior se esperaban 2 sesiones, la de antes incluida, y hay ${JSON.stringify(mezcladas)} (antes: ${JSON.stringify(deAntes)})`,
         )
         // 3. El servicio anterior se va y el nuevo abre la base que dejó.
-        await detenerServicio(exe, mezcla)
-        bien(await correr(exe, ["service", "start"], { env: mezcla.env, cwd: mezcla.proyecto }), "service start del nuevo")
-        const despues = await consultar(exe, mezcla, router, "HUMO-TEXTO: servicio nuevo con la base anterior")
+        await detenerServicio(instalado, mezcla)
+        bien(await correr(instalado, ["service", "start"], { env: mezcla.env, cwd: mezcla.proyecto }), "service start del nuevo")
+        const despues = await consultar(instalado, mezcla, router, "HUMO-TEXTO: servicio nuevo con la base anterior")
         exigir(despues.salida.stdout.includes(`${router.marca}-texto`), `el servicio nuevo no respondió sobre la base anterior:\n${recorte(despues.salida.stdout)}`)
-        const ahora = await info(exe, mezcla)
+        const ahora = await info(instalado, mezcla)
         exigir(ahora.version === version, `tras detener el servicio anterior, el servicio dice ${ahora.version} y se esperaba ${version}`)
-        const finales = await sesiones(exe, mezcla)
+        exigirImagenConservada(mezcla, ahora.pid)
+        const finales = await sesiones(instalado, mezcla)
         exigir(
           finales.length === 3 && mezcladas.every((id) => finales.includes(id)),
           `tras actualizar se esperaban 3 sesiones, las 2 de antes incluidas, y hay ${JSON.stringify(finales)} (antes: ${JSON.stringify(mezcladas)})`,
         )
-        notas.push(`actualización: de ${versionAnterior} a ${version}; la terminal nueva habló con el servicio anterior y el servicio nuevo abrió su base`)
-        return `de ${versionAnterior} a ${version}: terminal nueva con servicio anterior, y base anterior con servicio nuevo, con sus 3 sesiones`
+        notas.push(
+          `actualización: de ${versionAnterior} a ${version}; con el servicio anterior abierto el ejecutable se cambió ${como}, la terminal nueva habló con ese servicio y el servicio nuevo abrió su base`,
+        )
+        return `de ${versionAnterior} a ${version}: ejecutable cambiado con el servicio anterior abierto, terminal nueva con ese servicio, y base anterior con servicio nuevo, con sus 3 sesiones`
       })
     } finally {
-      if (mezcla) await detenerServicio(exe, mezcla)
+      if (mezcla) await detenerServicio(mezcla.exe, mezcla)
     }
   }
 
@@ -718,9 +851,15 @@ async function principal() {
 function informe() {
   const fallas = resultados.filter((r) => !r.bien)
   const lineas = [
-    `## Prueba de humo de solucode.exe ${args.version}`,
+    args.repartida
+      ? `## SOLUCODE ${args.version}: actualización desde el router de producción`
+      : `## Prueba de humo de solucode.exe ${args.version}`,
     "",
-    fallas.length === 0 ? `Los ${resultados.length} pasos pasaron.` : `**Fallaron ${fallas.length} de ${resultados.length} pasos.**`,
+    fallas.length > 0
+      ? `**Fallaron ${fallas.length} de ${resultados.length} pasos.**`
+      : resultados.length === 1
+        ? "El paso pasó."
+        : `Los ${resultados.length} pasos pasaron.`,
     "",
     "| Paso | Resultado | Tiempo | Detalle |",
     "| --- | --- | --- | --- |",

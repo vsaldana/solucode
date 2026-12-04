@@ -3,6 +3,9 @@
 # - compilar.yml la llama con el ZIP que acaba de armar, y no publica si falla.
 # - A mano (workflow_dispatch) prueba un release ya publicado: gh workflow run humo -f tag=v2.4.4-solucode.1
 # - En un PR que cambia la prueba, corre contra el último release: así la prueba se prueba antes de integrarse.
+# - Después de promover un release en el router (apps/router/actualizacion.go de conversusgo), comprueba que quien
+#   tiene el release anterior lo recibe, con el manifiesto y la descarga de producción:
+#   gh workflow run humo -f tag=v2.4.4-solucode.2 -f repartida=true
 #
 # Además del ejecutable usa dos cosas de afuera, y ninguna la hace fallar si falta:
 # - el release anterior del fork, para probar la actualización desde él;
@@ -27,6 +30,11 @@ on:
         description: "Release publicado que se prueba (vacío: el último)"
         required: false
         type: string
+      repartida:
+        description: "Ya promovido en el router: solo comprueba que el release anterior se actualiza solo a este"
+        required: false
+        type: boolean
+        default: false
   pull_request:
     paths:
       - "script/humo.mjs"
@@ -102,6 +110,7 @@ jobs:
 
       - id: instalador
         name: Configuración del instalador en producción
+        if: inputs.repartida != true
         run: |
           if curl -fsS --retry 2 --max-time 30 -o instalar.ps1 https://router.conversus.digital/instalar.ps1; then
             echo "bajado=true" >> "$GITHUB_OUTPUT"
@@ -110,9 +119,19 @@ jobs:
           fi
 
       - name: Prueba de humo
+        if: inputs.repartida != true
         run: |
           set -euo pipefail
           argumentos=(--zip salida/solucode-windows-x64.zip --version "${{ steps.que.outputs.version }}" --sha256 "${{ steps.que.outputs.huella }}")
           [ -z "${{ steps.anterior.outputs.tag }}" ] || argumentos+=(--anterior anterior/solucode-windows-x64.zip)
           [ "${{ steps.instalador.outputs.bajado }}" != true ] || argumentos+=(--instalador instalar.ps1)
           node script/humo.mjs "${argumentos[@]}"
+
+      # Es la única corrida que sale a internet: lee el manifiesto público del router y baja el release, sin llave.
+      - name: La recibe quien tiene el release anterior
+        if: inputs.repartida == true
+        run: |
+          set -euo pipefail
+          [ -n "${{ steps.anterior.outputs.tag }}" ] || { echo "No hay un release anterior desde el cual actualizarse." >&2; exit 1; }
+          node script/humo.mjs --repartida --anterior anterior/solucode-windows-x64.zip \
+            --version "${{ steps.que.outputs.version }}" --sha256 "${{ steps.que.outputs.huella }}"
