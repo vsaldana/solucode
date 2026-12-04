@@ -29,14 +29,15 @@ index 9e016f4..41082b3 100644
      env: { ...process.env, SOLUCODE_UPDATE_PID: String(process.pid) },
      stdout: "pipe",
 diff --git a/packages/cli/test/solucode-service.test.ts b/packages/cli/test/solucode-service.test.ts
-index b7ed92a..bc6b0bc 100644
+index b7ed92a..662e75b 100644
 --- a/packages/cli/test/solucode-service.test.ts
 +++ b/packages/cli/test/solucode-service.test.ts
-@@ -44,6 +44,43 @@ test("service attachments retry a contended lock and a waiting client can cancel
+@@ -44,6 +44,44 @@ test("service attachments retry a contended lock and a waiting client can cancel
    }
  })
  
-+// The real script runs over a fixed process list: a function named like the cmdlet takes its place.
++// The real script runs over a fixed process list: a function named like the cmdlet takes its place. Starting
++// powershell.exe took over 30 s on the CI runner on 04-12-2026, hence the longer limit.
 +test.skipIf(process.platform !== "win32").each([
 +  ["nothing else", [], "idle"],
 +  ["the terminal daemon", [["opencode-pty.exe", "opencode-pty.exe daemon --runtime-dir x --name y"]], "idle"],
@@ -71,7 +72,7 @@ index b7ed92a..bc6b0bc 100644
 +  )
 +  expect(result.stderr.toString()).toBe("")
 +  expect(result.stdout.toString().trim()).toBe(expected)
-+})
++}, 120_000)
 +
  test("a reopened client keeps the previous service while another client, session or job is active", async () => {
    const root = await fs.mkdtemp(path.join(os.tmpdir(), "solucode-service-busy-"))

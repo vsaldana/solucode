@@ -704,10 +704,10 @@ index 0000000..b7ed92a
 +})
 diff --git a/packages/cli/test/solucode-updater.test.ts b/packages/cli/test/solucode-updater.test.ts
 new file mode 100644
-index 0000000..15f0300
+index 0000000..b46affe
 --- /dev/null
 +++ b/packages/cli/test/solucode-updater.test.ts
-@@ -0,0 +1,383 @@
+@@ -0,0 +1,404 @@
 +import { NodeFileSystem, NodeServices } from "@effect/platform-node"
 +import { EffectFlock } from "@opencode/util/effect-flock"
 +import { Global } from "@opencode/util/global"
@@ -804,6 +804,24 @@ index 0000000..15f0300
 +  return Buffer.concat([...files, ...directory, end])
 +}
 +const hash = (data: Uint8Array) => createHash("sha256").update(data).digest("hex")
++
++// SOLUCODE: Windows lets go of an executable a moment after its process exits, and the CI antivirus holds a fresh one for
++// a few seconds. Cleaning up waits for that instead of failing a test that already passed.
++async function removeTree(root: string) {
++  for (let attempt = 1; ; attempt++) {
++    try {
++      return await fs.rm(root, { recursive: true, force: true })
++    } catch (error) {
++      const code = (error as NodeJS.ErrnoException).code
++      if (attempt >= 100 || (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY")) throw error
++      await Bun.sleep(200)
++    }
++  }
++}
++
++// SOLUCODE: Windows tests that start real executables, PowerShell or bun build. The CI runner is sometimes many times
++// slower than a workstation, and the default 30 s ran out there on 04-12-2026.
++const slow = 120_000
 +
 +test.skipIf(process.platform !== "win32")(
 +  "auto policy downloads only approved bytes, cancels safely and reports installed for the next opening",
@@ -910,9 +928,10 @@ index 0000000..15f0300
 +    } finally {
 +      release.resolve()
 +      await server.stop(true)
-+      await fs.rm(root, { recursive: true, force: true })
++      await removeTree(root)
 +    }
 +  },
++  slow,
 +)
 +
 +test("verifies SHA256 before reading the ZIP and rejects corrupt or unexpected contents", () => {
@@ -956,7 +975,7 @@ index 0000000..15f0300
 +    expect(await fs.readFile(executable, "utf8")).toBe("original")
 +    expect(await fs.readdir(root)).toEqual(["solucode.exe"])
 +  } finally {
-+    await fs.rm(root, { recursive: true, force: true })
++    await removeTree(root)
 +  }
 +})
 +
@@ -1014,9 +1033,10 @@ index 0000000..15f0300
 +      reader.releaseLock()
 +      child.stdin.end()
 +      await child.exited
-+      await fs.rm(root, { recursive: true, force: true })
++      await removeTree(root)
 +    }
 +  },
++  slow,
 +)
 +
 +test.skipIf(process.platform !== "win32" || !process.env.SOLUCODE_TEST_PREVIOUS_EXE)(
@@ -1087,9 +1107,10 @@ index 0000000..15f0300
 +      if (child.exitCode === null) child.stdin.end()
 +      await child.exited
 +      await stderr
-+      await fs.rm(root, { recursive: true, force: true })
++      await removeTree(root)
 +    }
 +  },
++  slow,
 +)
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
 index a75412b..ce6c4dd 100644

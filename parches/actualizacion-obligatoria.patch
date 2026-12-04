@@ -71,11 +71,11 @@ index e07755b..e6662d9 100644
          yield* apply(result.version)
          return { type: "installed", version: yield* Ref.get(current) } satisfies RunResult
 diff --git a/packages/cli/test/solucode-updater.test.ts b/packages/cli/test/solucode-updater.test.ts
-index 15f0300..6417e24 100644
+index b46affe..7d57c26 100644
 --- a/packages/cli/test/solucode-updater.test.ts
 +++ b/packages/cli/test/solucode-updater.test.ts
-@@ -96,14 +96,14 @@ function zip(
- const hash = (data: Uint8Array) => createHash("sha256").update(data).digest("hex")
+@@ -114,14 +114,14 @@ async function removeTree(root: string) {
+ const slow = 120_000
  
  test.skipIf(process.platform !== "win32")(
 -  "auto policy downloads only approved bytes, cancels safely and reports installed for the next opening",
@@ -91,7 +91,7 @@ index 15f0300..6417e24 100644
      const config = path.join(root, "config")
      await fs.mkdir(path.dirname(executable), { recursive: true })
      await fs.mkdir(config)
-@@ -125,8 +125,11 @@ test.skipIf(process.platform !== "win32")(
+@@ -143,8 +143,11 @@ test.skipIf(process.platform !== "win32")(
        ["LICENSE", "MIT"],
        ["NOTICE", "OpenCode"],
      ])
@@ -105,7 +105,7 @@ index 15f0300..6417e24 100644
      let mode = "bad"
      const started = Promise.withResolvers<void>()
      const release = Promise.withResolvers<void>()
-@@ -148,28 +151,24 @@ test.skipIf(process.platform !== "win32")(
+@@ -166,28 +169,24 @@ test.skipIf(process.platform !== "win32")(
      })
      try {
        await Effect.runPromise(
