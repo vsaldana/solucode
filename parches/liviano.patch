@@ -1,0 +1,797 @@
+diff --git a/packages/core/src/generate.ts b/packages/core/src/generate.ts
+index 928e607..d50cfee 100644
+--- a/packages/core/src/generate.ts
++++ b/packages/core/src/generate.ts
+@@ -192,7 +192,8 @@ export const layer = Layer.effect(
+                     "No sugieras aprobaciones, confirmaciones, publicaciones o acciones destructivas. " +
+                     "No repitas una tarea ya terminada. Si no hay un siguiente paso claro, responde SIN_SUGERENCIA. " +
+                     "Devuelve solo el mensaje, sin comillas, listas ni explicaciones.",
+-                  maxTokens: 128,
++                  // A reasoning model with effort fixed by the router spends 128 tokens thinking and cuts the reply.
++                  maxTokens: 1024,
+                 }
+               : {}),
+             // Gateways require session attribution even for a stateless call; no Session is stored.
+@@ -214,6 +215,8 @@ export const layer = Layer.effect(
+           ModelRetry.retryOneShot,
+           Effect.mapError((error) => providerError(resolved.ref, error)),
+         )
++      // SOLUCODE: a suggestion cut at the output limit is half a sentence. Empty text shows none.
++      if (input.experimental?.solucodeSuggestion && response.finishReason.normalized === "length") return ""
+       return response.text
+     })
+ 
+diff --git a/packages/core/src/instructions/builtins.ts b/packages/core/src/instructions/builtins.ts
+index dd62e55..321a423 100644
+--- a/packages/core/src/instructions/builtins.ts
++++ b/packages/core/src/instructions/builtins.ts
+@@ -1,5 +1,6 @@
+ export * as InstructionBuiltIns from "./builtins.js"
+ 
++import whichPkg from "which"
+ import { makeLocationNode } from "@opencode/util/effect/app-node"
+ import { Context, DateTime, Effect, Layer, Schema } from "effect"
+ import { Global } from "@opencode/util/global"
+@@ -21,11 +22,45 @@ export interface Interface {
+ 
+ export class Service extends Context.Service<Service, Interface>()("@opencode/InstructionBuiltIns") {}
+ 
++// SOLUCODE: the programs a model most often reaches for, in a fixed order so the text is the same on every request.
++export const PROGRAMS = ["git", "rg", "python", "node", "npm", "bun", "gh", "docker", "go", "dotnet"] as const
++
++export type Programs = ReadonlyArray<{ readonly name: string; readonly found: boolean }>
++
++// A PATH with a slow network folder must not hold the first request: past this, the block leaves the programs out.
++const PROBE_LIMIT_MS = 2_000
++
++/**
++ * Looks each program up on PATH without running it. On Windows the python.exe that only opens the Microsoft Store is
++ * an app execution alias, which `which` skips, so it counts as missing.
++ */
++export const probe = (): Promise<Programs> =>
++  Promise.all(
++    PROGRAMS.map(async (name) => ({
++      name,
++      found: (await whichPkg(name, { nothrow: true }).catch(() => null)) !== null,
++    })),
++  )
++
++let probed: Promise<Programs | undefined> | undefined
++let programs = () =>
++  (probed ??= Promise.race([
++    probe().catch(() => undefined),
++    new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), PROBE_LIMIT_MS).unref?.()),
++  ]))
++
++/** Replaces the PATH probe, for tests. One probe per process otherwise, never repeated. */
++export const probeWith = (replacement: () => Promise<Programs | undefined>) => {
++  programs = replacement
++}
++
+ const layer = Layer.effect(
+   Service,
+   Effect.gen(function* () {
+     const global = yield* Global.Service
+     const location = yield* Location.Service
++    // SOLUCODE: started now and not awaited, so opening a Location never waits for PATH.
++    const found = yield* Effect.sync(() => programs())
+     return Service.of({
+       load: (input) =>
+         Effect.succeed(
+@@ -42,14 +77,17 @@ const layer = Layer.effect(
+             Instructions.make({
+               key: Instructions.Key.make("core/environment"),
+               codec: Schema.toCodecJson(Schema.String),
+-              read: Effect.sync(() =>
+-                environment(input?.cwd, {
+-                  directory: location.directory,
+-                  projectDirectory: location.project.directory,
+-                  git: location.vcs?.type === "git" ? "yes" : "no",
+-                  platform: process.platform,
+-                  temporary: global.tmp,
+-                }),
++              read: Effect.promise(() => found).pipe(
++                Effect.map((programs) =>
++                  environment(input?.cwd, {
++                    directory: location.directory,
++                    projectDirectory: location.project.directory,
++                    git: location.vcs?.type === "git" ? "yes" : "no",
++                    platform: process.platform,
++                    temporary: global.tmp,
++                    programs,
++                  }),
++                ),
+               ),
+               render: {
+                 initial: (environment) =>
+@@ -76,6 +114,7 @@ function environment(
+     readonly git: string
+     readonly platform: string
+     readonly temporary: string
++    readonly programs?: Programs
+   },
+ ) {
+   if (!cwd || (cwd.machine === undefined && cwd.path === local.directory))
+@@ -84,6 +123,7 @@ function environment(
+       `  Workspace root folder: ${local.projectDirectory}`,
+       `  Is directory a git repo: ${local.git}`,
+       `  Platform: ${local.platform}`,
++      ...installedPrograms(local.programs),
+       preferTemporary(local.temporary),
+     ])
+   if (cwd.machine)
+@@ -92,7 +132,21 @@ function environment(
+       `  Machine: ${cwd.machine}`,
+       `  Commands and relative paths run on ${cwd.machine}, not on this server.`,
+     ])
+-  return box([`  Working directory: ${cwd.path}`, `  Platform: ${local.platform}`, preferTemporary(local.temporary)])
++  return box([
++    `  Working directory: ${cwd.path}`,
++    `  Platform: ${local.platform}`,
++    ...installedPrograms(local.programs),
++    preferTemporary(local.temporary),
++  ])
++}
++
++/**
++ * SOLUCODE: which programs this computer has, so the model does not spend a call finding out. Only those found: the
++ * probe reads the service's PATH, which can miss a program the user's terminal has, so a missing one is not stated.
++ */
++export function installedPrograms(programs: Programs | undefined) {
++  const found = (programs ?? []).filter((program) => program.found).map((program) => program.name)
++  return found.length > 0 ? [`  Installed programs: ${found.join(", ")}`] : []
+ }
+ 
+ const box = (lines: ReadonlyArray<string>) => ["<env>", ...lines, "</env>"].join("\n")
+diff --git a/packages/core/src/shell/result.ts b/packages/core/src/shell/result.ts
+index 5bc18ad..5bcb9f9 100644
+--- a/packages/core/src/shell/result.ts
++++ b/packages/core/src/shell/result.ts
+@@ -3,6 +3,9 @@ export * as ShellResult from "./result.js"
+ import os from "os"
+ import type { Shell } from "@opencode/schema/shell"
+ import { BackgroundResult } from "../session/background-result.js"
++import { ShellScan } from "./scan.js"
++import { ShellSearch } from "./search.js"
++import { ShellSelect } from "./select.js"
+ 
+ export type Result = {
+   info: Shell.Info
+@@ -21,8 +24,10 @@ export const unavailable: Shell.Output = {
+ }
+ 
+ export function output(result: Result): Output {
++  const text = result.capture?.output ?? unavailable.output
+   return {
+-    output: result.capture?.output ?? unavailable.output,
++    // SOLUCODE: a search that finds nothing prints nothing. Told only "(no output)", a model reran the same search.
++    output: silentSearch(result) ? `${text}\n\n${NO_MATCH}` : text,
+     truncated: result.capture?.truncated ?? false,
+     ...(result.info.exit !== undefined ? { exit: result.info.exit } : {}),
+     ...(result.info.signal !== undefined ? { signal: result.info.signal } : {}),
+@@ -31,6 +36,58 @@ export function output(result: Result): Output {
+   }
+ }
+ 
++// SOLUCODE: what an empty result means, as Reasonix says it (runtime/agent/silent_exit.go). One session there repeated
++// the same search six times because an empty result read like a broken one. A listing that prints nothing is an empty
++// folder, not a file that was not found.
++export const NO_MATCH =
++  "For a search or a file test this means no match. For a listing, the folder is empty. Running the same command again gives the same result."
++
++// Commands that search, test for files or list a folder. Lowercase, without `.exe`. ShellSearch decides that the whole
++// line only reads: these say that it looked for something, as opposed to only reading or shaping text.
++const SEARCHES = new Set([
++  "select-string",
++  "sls",
++  "findstr",
++  "get-childitem",
++  "gci",
++  "dir",
++  "ls",
++  "test-path",
++  "where",
++  "rg",
++  "grep",
++  "find",
++  "fd",
++  "locate",
++  "tree",
++])
++
++/** Whether the line only reads, as ShellSearch tells, and at least one of its commands searches, tests or lists. */
++export function searchOnly(command: string, shell: string) {
++  if (!ShellSearch.is(command, shell)) return false
++  const shellName = ShellSelect.name(shell).replace(/\.(?:exe|com)$/, "")
++  const powershell = ShellSelect.ps(shellName)
++  const scanned = powershell
++    ? ShellScan.scanPowerShell(command)
++    : ShellScan.scan(command, shellName === "bash" || shellName === "zsh" ? shellName : "posix")
++  if (scanned.kind === "opaque") return false
++  return scanned.commands.some((item) => {
++    const word = (item.words[0] ?? "").toLowerCase()
++    // In PowerShell `where` is Where-Object, which filters. `where.exe` is the program that looks for files.
++    if (powershell && word === "where") return false
++    return SEARCHES.has(word.replace(/\.(?:exe|com)$/, ""))
++  })
++}
++
++// A search that ended on its own, printed nothing and exited 0 or 1, which grep, findstr and rg use for no match.
++function silentSearch(result: Result) {
++  const capture = result.capture
++  if (!capture || capture.truncated || capture.killed !== undefined || capture.output !== "(no output)") return false
++  if (result.info.status !== "exited" || result.info.signal !== undefined) return false
++  if (result.info.exit !== 0 && result.info.exit !== 1) return false
++  return searchOnly(result.info.command, result.info.shell)
++}
++
+ // What the model gets for a command stopped because the user interrupted its call (`message`): the output so far,
+ // where the full output is, and the shell ID, even when the output fits (which `output` leaves unsaid). `output` and
+ // `notice` are its two parts, so a renderer can show the output like a finished call's, then the notice.
+diff --git a/packages/core/src/shell/windows-powershell.ts b/packages/core/src/shell/windows-powershell.ts
+new file mode 100644
+index 0000000..e31767c
+--- /dev/null
++++ b/packages/core/src/shell/windows-powershell.ts
+@@ -0,0 +1,122 @@
++export * as WindowsPowerShell from "./windows-powershell.js"
++
++import { ShellSelect } from "./select.js"
++
++// SOLUCODE: on Windows the shell tool usually runs Windows PowerShell 5.1, and models write bash for it. These are the
++// rules the tool description gives, and the check that rejects `&&` and `||` before the command runs, as Reasonix does
++// (tools/builtin/bash.go). PowerShell 7 (pwsh) accepts both operators.
++
++// The shell's file name without folder or extension, read the same on every system: outside Windows ShellSelect.name
++// keeps a Windows path whole, so C:\Windows\...\powershell.exe would not read as powershell there.
++const shellName = (shell: string) =>
++  (shell.split(/[\\/]/).pop() ?? shell).toLowerCase().replace(/\.(?:exe|com)$/, "")
++
++/** Windows PowerShell 5.1 (`powershell.exe`), not PowerShell 7 (`pwsh`). */
++export const isWindowsPowerShell = (shell: string) => shellName(shell) === "powershell"
++
++/** The lines the shell tool description adds when the shell is PowerShell, 5.1 or 7. */
++export const guidance = (shell: string) => {
++  if (!ShellSelect.ps(shell) && !["powershell", "pwsh"].includes(shellName(shell))) return []
++  return [
++    "This is PowerShell, not bash: use $null instead of /dev/null, $env:NAME for environment variables, and Select-Object -First N or -Last N instead of head and tail.",
++    isWindowsPowerShell(shell)
++      ? "Windows PowerShell 5.1 has no && or ||, and a command that uses them is rejected: use ; to run the next command whatever happens, or if ($?) { ... } to run it only when the previous one succeeded."
++      : "PowerShell 7 accepts && and ||.",
++    "Read files with the read tool, not with Get-Content, cat or type.",
++    "Search with the glob and grep tools, not with Get-ChildItem -Recurse, Select-String or findstr.",
++  ]
++}
++
++/** Why a command is not run on this shell, or undefined when it can run. */
++export const rejection = (command: string, shell: string) => {
++  if (!isWindowsPowerShell(shell)) return
++  const operator = chainOperator(command)
++  if (!operator) return
++  return `Windows PowerShell 5.1 does not accept ${operator}, so the command was not run. Use ; to run the next command whatever happens, if ($?) { ... } to run it only when the previous one succeeded, or if (-not $?) { ... } in place of ||. Separate calls also work.`
++}
++
++// PowerShell reads typographic quotes as plain ones: any quote of a kind opens a string and any of the same kind closes
++// it, so “a && b” is text.
++const SINGLE = new Set(["'", "‘", "’", "‚", "‛"])
++const DOUBLE = new Set(['"', "“", "”", "„"])
++
++/**
++ * The first `&&` or `||` PowerShell would parse as an operator: outside quotes, here-strings, comments and escapes.
++ * A `--%` does not hide them: Windows PowerShell 5.1 rejects `cmd /c --% a && b` too. ShellScan splits commands at
++ * these operators, but does not say which separator it found.
++ */
++export function chainOperator(command: string): "&&" | "||" | undefined {
++  let index = 0
++  while (index < command.length) {
++    const char = command[index]!
++    const next = command[index + 1] ?? ""
++    const previous = index === 0 ? "\n" : command[index - 1]!
++    // A comment starts a token: after a space, an operator or a closing quote (`'a'#b` is `a` and a comment).
++    const tokenStart = /[\s;|&(){}]/.test(previous) || SINGLE.has(previous) || DOUBLE.has(previous)
++    // A here-string opens at the end of a line and closes with '@ or "@ at the start of a line.
++    const here = SINGLE.has(next) ? SINGLE : DOUBLE.has(next) ? DOUBLE : undefined
++    if (char === "@" && here && /^[ \t]*\r?\n/.test(command.slice(index + 2))) {
++      const close = hereStringEnd(command, index + 2, here)
++      if (close === undefined) return
++      index = close
++      continue
++    }
++    if (SINGLE.has(char)) {
++      index = closing(command, index + 1, SINGLE)
++      continue
++    }
++    if (DOUBLE.has(char)) {
++      index = closing(command, index + 1, DOUBLE)
++      continue
++    }
++    if (char === "`") {
++      index += 2
++      continue
++    }
++    if (char === "<" && next === "#") {
++      const close = command.indexOf("#>", index + 2)
++      if (close === -1) return
++      index = close + 2
++      continue
++    }
++    if (char === "#" && tokenStart) {
++      const end = command.indexOf("\n", index)
++      if (end === -1) return
++      index = end + 1
++      continue
++    }
++    if ((char === "&" && next === "&") || (char === "|" && next === "|")) return `${char}${next}` as "&&" | "||"
++    index += 1
++  }
++  return
++}
++
++// The index after the quote that closes a string starting at `start`. Two quotes of its kind in a row are one quote
++// inside the string, and in a double-quoted string a backtick escapes the next character.
++function closing(command: string, start: number, quotes: ReadonlySet<string>) {
++  let index = start
++  while (index < command.length) {
++    const char = command[index]!
++    if (quotes === DOUBLE && char === "`") {
++      index += 2
++      continue
++    }
++    if (quotes.has(char)) {
++      if (quotes.has(command[index + 1] ?? "")) {
++        index += 2
++        continue
++      }
++      return index + 1
++    }
++    index += 1
++  }
++  return index
++}
++
++// The index after the `'@` or `"@` that closes a here-string at the start of a line, or undefined when none does.
++function hereStringEnd(command: string, start: number, quotes: ReadonlySet<string>) {
++  for (let index = command.indexOf("\n", start); index !== -1; index = command.indexOf("\n", index + 1)) {
++    if (quotes.has(command[index + 1] ?? "") && command[index + 2] === "@") return index + 3
++  }
++  return
++}
+diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
+index 01babd4..c69198e 100644
+--- a/packages/core/src/tool/plugin/shell.ts
++++ b/packages/core/src/tool/plugin/shell.ts
+@@ -25,6 +25,7 @@ import { ShellPermissions } from "../../shell/permissions.js"
+ import { ShellSelect } from "../../shell/select.js"
+ import { ShellResult } from "../../shell/result.js"
+ import { ShellSearch } from "../../shell/search.js"
++import { WindowsPowerShell } from "../../shell/windows-powershell.js"
+ import { toolFailure } from "../runtime.js"
+ 
+ export const name = "shell"
+@@ -49,6 +50,8 @@ const description = (shell?: string, codeMode = false) =>
+   [
+     "Execute a shell command and return its output.",
+     ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
++    // SOLUCODE: PowerShell equivalents, and the && and || rule of Windows PowerShell 5.1.
++    ...(shell ? WindowsPowerShell.guidance(shell) : []),
+     "Quote file paths containing spaces or special characters.",
+     "Prefer dedicated tools over shell commands when possible.",
+     "When output is large, the full result is saved to a file and a truncated preview is returned.",
+@@ -453,6 +456,9 @@ export const Plugin = {
+           input: Input,
+           output: StructuredOutput,
+           execute: (input, context) => {
++            // SOLUCODE: Windows PowerShell 5.1 does not parse && or ||. Refused before asking permission or starting it.
++            const refused = WindowsPowerShell.rejection(input.command, runSync(compatibleShell))
++            if (refused) return Effect.fail(new ToolFailure({ message: refused }))
+             // Code Mode input has no background parameter.
+             const background = "background" in input && input.background === true
+             // SOLUCODE: a direct call is one the model makes itself, outside Code Mode and automations. There a timeout
+diff --git a/packages/core/test/config/provider.test.ts b/packages/core/test/config/provider.test.ts
+index 4fca5a8..7253070 100644
+--- a/packages/core/test/config/provider.test.ts
++++ b/packages/core/test/config/provider.test.ts
+@@ -2,6 +2,8 @@ import { describe, expect } from "bun:test"
+ import { Money } from "@opencode/schema/money"
+ import { Document, Info, type Entry } from "@opencode/schema/config"
+ import { Effect, Schema } from "effect"
++import { ai, Message } from "@opencode/ai/effect"
++import { compileRequest } from "@opencode/ai/testing"
+ import { Config } from "@opencode/core/config"
+ import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
+ import { ConfigNormalize } from "@opencode/core/config/normalize"
+@@ -198,6 +200,53 @@ describe("ConfigProviderPlugin.Plugin", () => {
+     }),
+   )
+ 
++  // SOLUCODE: OpenRouter streams DeepSeek's reasoning with an empty signature. Sent back, the model remembers what it
++  // thought before a tool call; dropped, it makes something up.
++  it.effect("sends unsigned reasoning back when the config sets requireSignature to false", () =>
++    Effect.gen(function* () {
++      const models = yield* Model.Service
++      yield* addPlugin([
++        new Document({
++          type: "document",
++          info: decode({
++            providers: {
++              router: {
++                package: "@opencode/ai/providers/anthropic-compatible",
++                settings: { baseURL: "https://router.test/api/v1", apiKey: "test" },
++                models: { liviano: { compatibility: { requireSignature: false } }, normal: {} },
++              },
++            },
++          }),
++        }),
++      ])
++      const turn = (model: Model.Info) =>
++        Effect.gen(function* () {
++          const prepared = yield* compileRequest(
++            ai.request({
++              model: yield* ModelResolver.fromCatalogModel(model),
++              messages: [
++                Message.user("Piensa un número y luego lista la carpeta."),
++                Message.assistant([{ type: "reasoning", text: "Elijo el 7342.", encrypted: "" }]),
++                Message.user("¿Qué número pensaste?"),
++              ],
++              cache: "none",
++            }),
++          )
++          return (prepared.body as { messages: Array<{ role: string; content: unknown }> }).messages
++        })
++
++      const liviano = required(yield* models.get(Provider.ID.make("router"), Model.ID.make("liviano")))
++      expect(liviano.compatibility).toEqual({ requireSignature: false })
++      expect((yield* turn(liviano))[1]).toEqual({
++        role: "assistant",
++        content: [{ type: "thinking", thinking: "Elijo el 7342.", signature: "" }],
++      })
++      // Without the setting the unsigned reasoning is dropped, as before.
++      const normal = required(yield* models.get(Provider.ID.make("router"), Model.ID.make("normal")))
++      expect((yield* turn(normal)).map((message) => message.role)).toEqual(["user", "user"])
++    }),
++  )
++
+   it.effect("applies provider compatibility to every provider model with model overrides", () =>
+     Effect.gen(function* () {
+       const providers = yield* Provider.Service
+diff --git a/packages/core/test/generate.test.ts b/packages/core/test/generate.test.ts
+index b2fa215..5e48626 100644
+--- a/packages/core/test/generate.test.ts
++++ b/packages/core/test/generate.test.ts
+@@ -6,6 +6,7 @@ import {
+   InvalidRequestError,
+   LanguageModel,
+   LLMClient,
++  LLMEvent,
+   ProviderInternalError,
+   QuotaExceededError,
+   RateLimitError,
+@@ -105,7 +106,8 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
+       }),
+     ).toBe("Prueba el caso vacío.")
+     const [request] = yield* llm.requests()
+-    expect(request.maxTokens).toBe(128)
++    // Room for a reasoning model to think and still answer (SOLUCODE: Modelo Liviano cut it at 128).
++    expect(request.maxTokens).toBe(1024)
+     expect(request.tools).toEqual([])
+     expect(request.headers).toMatchObject({
+       "User-Agent": "opencode/latest/2.4.2-solucode.11/cli",
+@@ -117,6 +119,32 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
+   }),
+ )
+ 
++// SOLUCODE: a reply cut at the output limit is half a sentence, such as "¿Puedes sincronizar el reloj del servidor".
++retryIt.effect("SOLUCODE drops a suggestion cut at the output limit", () =>
++  Effect.gen(function* () {
++    const generate = yield* Generate.Service
++    const llm = yield* TestLLM.Test
++    const cut = (text: string) =>
++      TestLLM.complete(
++        { reason: { normalized: "length", raw: "max_tokens" } },
++        LLMEvent.textStart({ id: "suggestion" }),
++        LLMEvent.textDelta({ id: "suggestion", text }),
++        LLMEvent.textEnd({ id: "suggestion" }),
++      )
++    const suggest = (prompt: string) =>
++      generate.text({
++        prompt,
++        model: reference,
++        experimental: { solucodeSuggestion: { sessionID: SessionID.make("ses_suggestion") } },
++      })
++    yield* llm.push(cut("¿Puedes sincronizar el reloj del servidor"))
++    expect(yield* suggest('{"entrada":"Revisa","respuesta":"El reloj atrasa"}')).toBe("")
++    // A plain generate call keeps whatever came back.
++    yield* llm.push(cut("Texto que llegó al tope"))
++    expect(yield* generate.text({ prompt: "Resume", model: reference })).toBe("Texto que llegó al tope")
++  }),
++)
++
+ it.effect("loads dynamic AI SDK models", () =>
+   Effect.gen(function* () {
+     const generate = yield* Generate.Service
+diff --git a/packages/core/test/instructions/builtins.test.ts b/packages/core/test/instructions/builtins.test.ts
+index 005abe4..a84a750 100644
+--- a/packages/core/test/instructions/builtins.test.ts
++++ b/packages/core/test/instructions/builtins.test.ts
+@@ -17,6 +17,10 @@ const projectDirectory = AbsolutePath.make(FSUtil.resolve("/repo"))
+ const timestamp = Date.parse("2026-06-03T12:00:00.000Z")
+ const temporary = os.tmpdir()
+ const localDate = (time: number) => new Date(time).toDateString()
++// SOLUCODE: a fixed PATH probe, so the environment block reads the same on every machine.
++InstructionBuiltIns.probeWith(() =>
++  Promise.resolve(InstructionBuiltIns.PROGRAMS.map((name) => ({ name, found: name === "git" || name === "rg" }))),
++)
+ const locationLayer = Layer.succeed(
+   Location.Service,
+   Location.Service.of(
+@@ -50,6 +54,7 @@ describe("InstructionBuiltIns", () => {
+           `  Workspace root folder: ${projectDirectory}`,
+           "  Is directory a git repo: yes",
+           `  Platform: ${process.platform}`,
++          "  Installed programs: git, rg",
+           `  Prefer ${temporary} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+           "</env>",
+         ].join("\n"),
+diff --git a/packages/core/test/solucode-liviano.test.ts b/packages/core/test/solucode-liviano.test.ts
+new file mode 100644
+index 0000000..68aeee7
+--- /dev/null
++++ b/packages/core/test/solucode-liviano.test.ts
+@@ -0,0 +1,179 @@
++import { describe, expect, test } from "bun:test"
++import { Shell } from "@opencode/schema/shell"
++import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
++import { ShellResult } from "@opencode/core/shell/result"
++import { WindowsPowerShell } from "@opencode/core/shell/windows-powershell"
++
++// SOLUCODE: what Modelo Liviano (DeepSeek V4.1 Flash) needs from the harness, taken from Reasonix. These run on any
++// platform: they build no PowerShell process.
++
++describe("Windows PowerShell 5.1 and && or ||", () => {
++  test.each([
++    ["git status && git diff", "&&"],
++    ["Test-Path x || exit 1", "||"],
++    ["'it''s' && git log", "&&"],
++    ["echo a#b && git log", "&&"],
++    ["Get-Date\ngit status && git diff", "&&"],
++    // Windows PowerShell 5.1 rejects these too: --% does not hide the operator, and a typographic quote closes.
++    ["cmd /c --% dir && echo hi", "&&"],
++    ["Write-Output “a” && Write-Output c", "&&"],
++  ])("finds the operator in %p", (command, operator) => {
++    expect(WindowsPowerShell.chainOperator(command)).toBe(operator as "&&" | "||")
++  })
++
++  test.each([
++    "git commit -m 'a && b'",
++    'Write-Output "x || y"',
++    'Write-Output "say `"&&`" twice"',
++    'Write-Output "a ""&&"" b"',
++    "git log # a && b",
++    "<# a && b #> Get-Date",
++    // Typographic quotes are quotes, and # after a closing quote starts a comment: 5.1 runs all of these.
++    "git commit -m “a && b”",
++    "Write-Output ‘a && b’",
++    "Write-Output 'a'#b && Write-Output c",
++    'Write-Output "a"# x || y',
++    "$t = @'\nit's && fine\n'@\nWrite-Output $t",
++    '$t = @"\nsay "hi" || bye\n"@',
++    "Get-ChildItem | Select-Object -First 5; git status",
++    "git status; if ($?) { git diff }",
++    "echo `&`& done",
++  ])("leaves %p alone", (command) => {
++    expect(WindowsPowerShell.chainOperator(command)).toBeUndefined()
++  })
++
++  test("rejects the operators only on Windows PowerShell 5.1, with the alternative", () => {
++    const refused = WindowsPowerShell.rejection("git status && git diff", "powershell")
++    expect(refused).toContain("Windows PowerShell 5.1 does not accept &&, so the command was not run.")
++    expect(refused).toContain("if ($?) { ... }")
++    expect(WindowsPowerShell.rejection("git status && git diff", "C:\\Windows\\powershell.exe")).toBeDefined()
++    expect(WindowsPowerShell.rejection("git status && git diff", "pwsh")).toBeUndefined()
++    expect(WindowsPowerShell.rejection("git status && git diff", "bash")).toBeUndefined()
++    expect(WindowsPowerShell.rejection("git status; git diff", "powershell")).toBeUndefined()
++  })
++
++  // The CI runs on Linux too, where ShellSelect.name keeps a Windows path whole.
++  test("reads a Windows path to the shell the same on every system", () => {
++    expect(WindowsPowerShell.isWindowsPowerShell(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`)).toBe(true)
++    expect(WindowsPowerShell.isWindowsPowerShell(String.raw`C:\Program Files\PowerShell\7\pwsh.exe`)).toBe(false)
++    expect(WindowsPowerShell.isWindowsPowerShell("/usr/bin/pwsh")).toBe(false)
++    expect(WindowsPowerShell.guidance(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`).length).toBeGreaterThan(0)
++  })
++
++  test("tells the model PowerShell's equivalents and to use the read, glob and grep tools", () => {
++    const text = WindowsPowerShell.guidance("powershell").join(" ")
++    for (const part of [
++      "$null instead of /dev/null",
++      "$env:NAME",
++      "Select-Object -First N or -Last N instead of head and tail",
++      "Windows PowerShell 5.1 has no && or ||",
++      "if ($?) { ... }",
++      "read tool, not with Get-Content, cat or type",
++      "glob and grep tools, not with Get-ChildItem -Recurse, Select-String or findstr",
++    ])
++      expect(text).toContain(part)
++    expect(WindowsPowerShell.guidance("pwsh").join(" ")).toContain("PowerShell 7 accepts && and ||.")
++    expect(WindowsPowerShell.guidance("pwsh").join(" ")).not.toContain("has no && or ||")
++    expect(WindowsPowerShell.guidance("bash")).toEqual([])
++  })
++})
++
++describe("a search that prints nothing", () => {
++  const result = (command: string, shell: string, exit = 1, output = "(no output)"): ShellResult.Result => ({
++    info: {
++      id: Shell.ID.make("sh_search"),
++      status: "exited",
++      command,
++      cwd: "/repo",
++      shell,
++      file: "/tmp/sh_search.out",
++      exit,
++      metadata: {},
++      time: { started: 0, completed: 1 },
++    },
++    capture: { output, truncated: false },
++  })
++
++  test.each([
++    ["Select-String -Path *.ts -Pattern missing", "powershell", 0],
++    ["Get-ChildItem -Recurse -Filter *.cfg 2>$null | Select-Object -First 5", "powershell", 0],
++    ["findstr /s missing *.txt", "powershell", 1],
++    ["where.exe missing", "powershell", 1],
++    ["Get-ChildItem | where Name -like '*.cfg'", "powershell", 0],
++    ["rg missing src", "bash", 1],
++    ["grep -r missing . 2>/dev/null | head -5", "bash", 1],
++    ["find . -name '*.missing'", "bash", 0],
++    ["ls empty", "bash", 0],
++  ])("says what %p printing nothing means", (command, shell, exit) => {
++    const output = ShellResult.output(result(command, shell, exit)).output
++    expect(output).toBe(`(no output)\n\n${ShellResult.NO_MATCH}`)
++    expect(output).toContain("For a search or a file test this means no match.")
++    // A listing that prints nothing is an empty folder, not something that was not found.
++    expect(output).toContain("For a listing, the folder is empty.")
++    expect(output).not.toContain("not found")
++  })
++
++  test.each([
++    ["rg missing src > found.txt", "bash", 1],
++    ["Select-String -Path x -Pattern a | Out-File found.txt", "powershell", 0],
++    ["git status --porcelain", "bash", 0],
++    ["npm test", "powershell", 1],
++    ["grep missing file", "bash", 2],
++    // In PowerShell `where` is Where-Object, a filter.
++    ["where node", "powershell", 0],
++    // find that deletes, runs or writes is not a search.
++    ["find . -name '*.tmp' -delete", "bash", 0],
++    ["find . -name x -exec rm {} +", "bash", 0],
++    ["find . -name x -ok rm {} +", "bash", 0],
++    ["find . -fprint list.txt", "bash", 0],
++    // Reading a file only reads: an empty file is not an empty search.
++    ["Get-Content notes.txt", "powershell", 0],
++  ])("leaves %p as it was", (command, shell, exit) => {
++    expect(ShellResult.output(result(command, shell, exit)).output).toBe("(no output)")
++  })
++
++  test("leaves a search that printed something, or that timed out, as it was", () => {
++    expect(ShellResult.output(result("rg found src", "bash", 0, "src/a.ts:1:found\n")).output).toBe(
++      "src/a.ts:1:found\n",
++    )
++    const timedOut = result("rg missing /", "bash", 1)
++    expect(ShellResult.output({ ...timedOut, info: { ...timedOut.info, status: "timeout" } }).output).toBe(
++      "(no output)",
++    )
++  })
++})
++
++describe("installed programs in the environment block", () => {
++  test("probes a fixed list in a fixed order", () => {
++    expect([...InstructionBuiltIns.PROGRAMS]).toEqual([
++      "git",
++      "rg",
++      "python",
++      "node",
++      "npm",
++      "bun",
++      "gh",
++      "docker",
++      "go",
++      "dotnet",
++    ])
++  })
++
++  test("names only the programs found", () => {
++    const programs = InstructionBuiltIns.PROGRAMS.map((name) => ({
++      name,
++      found: ["git", "node", "npm"].includes(name),
++    }))
++    // The probe reads the service's PATH, which may lack what the user's terminal has: a missing one is not stated.
++    expect(InstructionBuiltIns.installedPrograms(programs)).toEqual(["  Installed programs: git, node, npm"])
++    expect(InstructionBuiltIns.installedPrograms(programs.map((program) => ({ ...program, found: false })))).toEqual([])
++    expect(InstructionBuiltIns.installedPrograms(undefined)).toEqual([])
++  })
++
++  test("looks programs up without running them", async () => {
++    const probed = await InstructionBuiltIns.probe()
++    expect(probed.map((program) => program.name)).toEqual([...InstructionBuiltIns.PROGRAMS])
++    // This test runs under bun, so the probe finds it.
++    expect(probed.find((program) => program.name === "bun")?.found).toBe(true)
++  })
++})
+diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
+index fbed626..ac22031 100644
+--- a/packages/core/test/tool-shell.test.ts
++++ b/packages/core/test/tool-shell.test.ts
+@@ -668,6 +668,43 @@ describe("ShellTool scanner permissions", () => {
+     ))
+ })
+ 
++// SOLUCODE: Windows PowerShell 5.1, the shell most Windows computers give the tool. Needs powershell.exe.
++describe("ShellTool on Windows PowerShell 5.1", () => {
++  const test = isWindows ? it.live : it.live.skip
++
++  test("describes PowerShell and refuses && before asking for permission or running it", () =>
++    withScanner(
++      (registry, fixture) =>
++        Effect.gen(function* () {
++          reset()
++          let description = ""
++          // The description is rebuilt when the configured shell changes.
++          for (let attempt = 0; attempt < 250 && !description.includes("Windows PowerShell 5.1"); attempt++) {
++            if (attempt > 0) yield* Effect.sleep("20 millis")
++            description = (yield* toolDefinitions(registry)).find((tool) => tool.name === "shell")?.description ?? ""
++          }
++          expect(description).toContain("Windows PowerShell 5.1 has no && or ||")
++          expect(description).toContain("$null instead of /dev/null")
++          expect(description).toContain("read tool, not with Get-Content")
++
++          const marker = path.join(fixture.active, "marker")
++          const settled = yield* executeTool(registry, call({ command: `New-Item -Path '${marker}' && git status` }))
++          expect(settled).toMatchObject({
++            status: "error",
++            error: { message: expect.stringContaining("Windows PowerShell 5.1 does not accept &&") },
++          })
++          expect(assertions).toEqual([])
++          expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
++
++          // Quoted, the operator is text and the command runs.
++          const quoted = yield* executeTool(registry, call({ command: "Write-Output 'a && b'" }))
++          expect(quoted.status).toBe("completed")
++          expect(quoted.content?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("a && b") })
++        }),
++      "powershell",
++    ))
++})
++
+ describe("ShellTool conditional process substitution", () => {
+   const test = isWindows || !Bun.which("bash") ? permissionIt.live.skip : permissionIt.live
+   test("a nested deny prevents the substitution from running", () =>
+@@ -1193,9 +1230,9 @@ describe("ShellTool", () => {
+     () =>
+       withTempDir((tmp) => {
+         reset()
+-        return withSession(tmp.path, (registry) =>
+-          executeTool(registry, call({ command: "printf one && printf two" }, "call-compound")),
+-        ).pipe(
++        // SOLUCODE: Windows PowerShell 5.1 refuses && before asking, so Windows separates the two with ;.
++        const command = isWindows ? "printf one; printf two" : "printf one && printf two"
++        return withSession(tmp.path, (registry) => executeTool(registry, call({ command }, "call-compound"))).pipe(
+           Effect.andThen(
+             Effect.sync(() => {
+               expect(assertions).toHaveLength(1)
+diff --git a/packages/schema/src/model-compatibility.ts b/packages/schema/src/model-compatibility.ts
+index 93990c9..c22f244 100644
+--- a/packages/schema/src/model-compatibility.ts
++++ b/packages/schema/src/model-compatibility.ts
+@@ -40,6 +40,12 @@ export const Compatibility = Schema.Struct({
+   streamUsage: Schema.Boolean.pipe(optional),
+   /** Prompt-cache marker syntax the endpoint accepts. Overrides the route default; both send `cache_control`, and `alibaba` skips tool definitions. */
+   cacheFormat: CacheFormat.pipe(optional),
++  /**
++   * Anthropic Messages: send prior reasoning back only when it carries a signature. Unset decides from the provider and
++   * model. Set false for an endpoint that streams reasoning with an empty signature and needs it back to keep what the
++   * model thought before a tool call, such as DeepSeek through OpenRouter.
++   */
++  requireSignature: Schema.Boolean.pipe(optional),
+   /** Anthropic Messages and Bedrock Converse: supports Anthropic's thinking-prefix mismatch controls. Overrides model-ID detection. */
+   supportsThinkingBlockBinding: Schema.Boolean.pipe(optional),
+   /** Anthropic Messages and OpenAI Responses: supports per-message effort updates. Overrides model-ID detection. */
