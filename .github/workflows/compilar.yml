@@ -98,10 +98,10 @@ jobs:
           revision="${{ steps.plan.outputs.solucode }}"
           salida="$(./dist-linux/cli-linux-x64/bin/opencode --version)"
           echo "$salida"
-          [ "$salida" = "solucode v$revision (basado en OpenCode $v)" ] || { echo "--version no dice lo esperado"; exit 1; }
+          [ "$salida" = "solucode v$revision (Solutoria)" ] || { echo "--version no dice lo esperado"; exit 1; }
           ./dist-linux/cli-linux-x64/bin/opencode --help | head -5
           exe=dist-windows/cli-windows-x64/bin/opencode.exe
-          for texto in "basado en OpenCode" "SOLUCODE | " "solucode/actualizacion.json"; do
+          for texto in "SOLUCODE | " "solucode/actualizacion.json"; do
             grep -a -q -F "$texto" "$exe" || { echo "el exe de Windows no trae: $texto"; exit 1; }
           done
           echo "la marca está en el exe de Windows"
