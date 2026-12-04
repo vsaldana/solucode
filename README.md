@@ -19,6 +19,7 @@ Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y la
 - carga `AGENTS.md`, `CLAUDE.md` y las skills del repo, pero no su configuración (ver «Instrucciones y skills del repo»).
 - mientras el agente trabaja, lo que se está leyendo no baja (sección Lectura estable).
 - busca primero en la carpeta de trabajo y no recorre discos ni carpetas enteras. Una búsqueda se detiene a los 120 segundos como máximo, también en el fondo, y devuelve lo que alcanzó a encontrar. Un comando que no es búsqueda pasa al fondo y termina (sección Búsquedas acotadas).
+- junto al nombre del modelo muestra cuánto le queda hoy del cupo diario de Claude. Agotado, dice que sigue con Liviano (sección Cupo diario).
 
 ## Solo la terminal
 
@@ -245,6 +246,41 @@ en otra carpeta y los cuatro puntos en un pedido de Anthropic) y `packages/ai/te
 con cuatro partes). Fallan sin el cambio. Dos pruebas de OpenCode en `test/session-runner.test.ts` ahora esperan la
 fecha y el entorno antes de las skills.
 
+## Cupo diario
+
+Lo pidió Víctor el 03-12-2026, para que el equipo lo vea desde el 04-12-2026. El router lleva un cupo diario de Claude
+por persona. Cuando se acaba, Modelo Normal y Modelo Pro siguen respondiendo con Flash por detrás, sin error. Desde las
+15:00 se puede tomar de una bolsa común, y eso lo hace el router solo. La terminal muestra cuánto queda:
+
+- Va al final del renglón del modelo, bajo el cuadro de escritura. Se ve en el inicio y en la sesión, corra o no.
+- Con cupo dice "Cupo Claude hoy: 65%". Bajo 1% dice "menos de 1%".
+- Tomando de la bolsa dice "Cupo Claude: usando la bolsa del día".
+- Agotado dice "Cupo Claude: sigue con Liviano hasta mañana" y nunca 0%, porque sigue respondiendo. Si el router
+  renueva otro día, dice "hasta el DD-MM".
+- Si no hay espacio usa la forma corta, como "Claude: 65%". Si tampoco cabe, no va. Nunca le quita espacio al agente,
+  a YOLO ni al nombre del modelo.
+- Ocupa una línea que ya existía. Aparecer, cambiar o irse no mueve el texto, también con la lectura estable.
+
+Lo saca del campo `cupo_claude` de `GET /api/v1/uso` del router, con la llave de `ROUTER_LLAVE`. Lo pide al abrir, al
+terminar cada respuesta (bien, con error o interrumpida) y cada 2 minutos. Va un pedido a la vez, con plazo de 3
+segundos. Si se pide otro mientras uno corre, sale uno solo más al terminar. Sin llave, sin red, con error, con un
+router que no traiga el campo o que tarde más, no se muestra y no hay errores en pantalla. El pedido sale de la
+terminal directo al router: no pasa por el modelo ni toca la caché. `SOLUCODE_ROUTER_URL` cambia la dirección, para las
+pruebas.
+
+El código está en `packages/tui/src/component/cupo-client.ts` (pedido, texto y sondeo),
+`packages/tui/src/feature-plugins/system/cupo.ts` (cuándo se pide) y `packages/tui/src/component/prompt/metadata.tsx`
+(dónde va). Las pruebas están en `packages/tui/test/cupo.test.ts`: el texto en cada estado, cuándo no se muestra, la
+llave y el plazo, un pedido a la vez, cuándo se pide y la pantalla de inicio contra un router falso. Fallan sin el
+cambio. `test/greeting.test.tsx` contesta también `/api/v1/uso`, porque ahora al abrir se pide el cupo.
+
+Lo que no cubre:
+
+- Un error de red después de un cupo lo saca de la pantalla hasta el pedido siguiente.
+- Los textos vienen en SOLUCODE. Cambiarlos pide una versión nueva, a diferencia del saludo y los consejos.
+- Dice "Liviano" porque hoy el respaldo es Flash. Si el router cambia el modelo de respaldo, hay que cambiar el texto.
+- Quien apague el plugin `solucode.cupo` en su configuración no lo ve.
+
 ## Búsquedas acotadas
 
 Lo pidió Víctor el 03-12-2026. Con DeepSeek V4.1 Flash detrás de Modelo Normal, una sesión pasó 12 de sus 16 minutos
@@ -400,6 +436,7 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - Aplica `parches/permisos-y-skills.patch`, con los permisos que preguntan, `/yolo` y las skills del repo.
 - Aplica `parches/texto-fijo.patch`, con la lectura estable.
 - Aplica `parches/consejos.patch`, con los consejos del panel lateral.
+- Aplica `parches/cupo.patch`, con el cupo diario de Claude junto al nombre del modelo.
 - `script/probar.sh`, desde el clon con sus dependencias, regenera el cliente y prueba lógica, terminal, generación y tipos. `verificar.yml` lo hace en Linux y Windows; Linux ejecuta también `bun run check`.
 - `.github/workflows/compilar.yml` compila igual que el `build-cli` de OpenCode:
   - con un tag `v<versión>-solucode.<n>` publica el release con `solucode-windows-x64.zip`;
