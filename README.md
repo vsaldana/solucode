@@ -6,7 +6,7 @@ Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y la
 
 - con Modelo Liviano, el razonamiento sin firma vuelve al modelo, la herramienta de comandos habla PowerShell, una búsqueda o un listado que no muestra nada dice qué significa y el entorno nombra los programas instalados. Las instrucciones van en dos partes, la de la persona y la del proyecto, para que la caché sirva en otro proyecto (secciones Modelo Liviano y Caché por orden).
 - el logo lleva un sigma blanco sobre un círculo turquesa antes de SOLUCODE; se adapta al ancho de la terminal y también aparece al cerrar;
-- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.4-solucode.1 (Solutoria)`. El actualizador exige `solucode v<versión>` seguido de un espacio, así que el sufijo se conserva;
+- el comando es `solucode`, y `solucode --version` dice `solucode v2.4.4-solucode.2 (Solutoria)`. El actualizador exige `solucode v<versión>` seguido de un espacio, así que el sufijo se conserva;
 - el título de la ventana dice SOLUCODE;
 - mientras la terminal está abierta, descarga en segundo plano las versiones nuevas aprobadas por el router, sin opción de desactivarlo; quedan instaladas para la próxima apertura. `solucode upgrade` permite comprobar e instalar manualmente esa misma versión aprobada.
 - al terminar una respuesta, puede sugerir el próximo mensaje; Tab o flecha derecha lo copia al editor, donde se puede modificar antes de enviarlo con Enter. Escribir descarta la sugerencia.
