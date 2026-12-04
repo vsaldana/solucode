@@ -1,6 +1,6 @@
 diff --git a/packages/tui/src/component/cupo-client.ts b/packages/tui/src/component/cupo-client.ts
 new file mode 100644
-index 0000000..60388fb
+index 0000000..c875252
 --- /dev/null
 +++ b/packages/tui/src/component/cupo-client.ts
 @@ -0,0 +1,185 @@
@@ -190,7 +190,7 @@ index 0000000..60388fb
 +  setCurrent(undefined)
 +}
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
-index f1683ce..a98bc15 100644
+index 296d166..84971d6 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
 @@ -73,6 +73,7 @@ import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
@@ -201,7 +201,7 @@ index f1683ce..a98bc15 100644
  import { createSuggestion, suggestionTurn } from "../../prompt/suggestion"
  import { PromptActivity, usePromptActivity } from "./activity"
  import { HomeFolderNotice, homeFolderNotice } from "./home-folder"
-@@ -1680,6 +1681,8 @@ export function Prompt(props: PromptProps) {
+@@ -1699,6 +1700,8 @@ export function Prompt(props: PromptProps) {
        .find((item) => item.providerID === selected?.providerID && item.id === selected?.modelID)
      return model ? limitLabel(limits.usage(model), model) : undefined
    })
@@ -210,7 +210,7 @@ index f1683ce..a98bc15 100644
    const highlight = createMemo(() => {
      if (muted()) return theme.border.base
      if (store.mode === "shell")
-@@ -1981,6 +1984,7 @@ export function Prompt(props: PromptProps) {
+@@ -2000,6 +2003,7 @@ export function Prompt(props: PromptProps) {
                  variant={promptDisplay().variant}
                  speed={promptDisplay().speed}
                  limit={limit()}
@@ -219,7 +219,7 @@ index f1683ce..a98bc15 100644
                  highlight={highlight()}
                  agentAlpha={agentMetaAlpha()}
 diff --git a/packages/tui/src/component/prompt/metadata.tsx b/packages/tui/src/component/prompt/metadata.tsx
-index 7a7a479..082184e 100644
+index 7a7a479..139f151 100644
 --- a/packages/tui/src/component/prompt/metadata.tsx
 +++ b/packages/tui/src/component/prompt/metadata.tsx
 @@ -16,6 +16,8 @@ export function PromptMetadataRow(props: {
@@ -318,7 +318,7 @@ index 5b09ab1..689510b 100644
    Merman,
 diff --git a/packages/tui/test/cupo.test.ts b/packages/tui/test/cupo.test.ts
 new file mode 100644
-index 0000000..ab96788
+index 0000000..9512f8c
 --- /dev/null
 +++ b/packages/tui/test/cupo.test.ts
 @@ -0,0 +1,468 @@

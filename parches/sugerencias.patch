@@ -1,8 +1,8 @@
 diff --git a/packages/client/src/effect/api/api.ts b/packages/client/src/effect/api/api.ts
-index 7796a1c..51e44a3 100644
+index 47fc4d4..c7f0377 100644
 --- a/packages/client/src/effect/api/api.ts
 +++ b/packages/client/src/effect/api/api.ts
-@@ -1502,7 +1502,11 @@ export interface ModelApi<E = never> {
+@@ -1503,7 +1503,11 @@ export interface ModelApi<E = never> {
    readonly default: ModelDefaultOperation<E>
  }
  
@@ -16,10 +16,10 @@ index 7796a1c..51e44a3 100644
  export type ExperimentalGenerateTextOperation<E = never> = (
    input: ExperimentalGenerateTextInput,
 diff --git a/packages/client/src/effect/generated/client.ts b/packages/client/src/effect/generated/client.ts
-index c9423f8..c0aaa29 100644
+index 955e12a..250082c 100644
 --- a/packages/client/src/effect/generated/client.ts
 +++ b/packages/client/src/effect/generated/client.ts
-@@ -954,7 +954,9 @@ const adaptGroupModel = (raw: RawClient["server.model"]) => ({
+@@ -980,7 +980,9 @@ const adaptGroupModel = (raw: RawClient["server.model"]) => ({
  const EndpointExperimentalGenerateText =
    (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTextInput) =>
      preserveEffect<ExperimentalGenerateTextOutput>()(
@@ -31,10 +31,10 @@ index c9423f8..c0aaa29 100644
          Effect.map((value) => value.data),
        ),
 diff --git a/packages/client/src/promise/generated/client.ts b/packages/client/src/promise/generated/client.ts
-index 508cf62..a4acc36 100644
+index 8547838..0bc6237 100644
 --- a/packages/client/src/promise/generated/client.ts
 +++ b/packages/client/src/promise/generated/client.ts
-@@ -1211,7 +1211,7 @@ export function make(options: ClientOptions) {
+@@ -1235,7 +1235,7 @@ export function make(options: ClientOptions) {
              {
                method: "POST",
                path: `/api/experimental/generate/text`,
@@ -44,10 +44,10 @@ index 508cf62..a4acc36 100644
                declaredStatuses: [400, 401, 404, 422, 502, 503],
                empty: false,
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
-index 42b4dc3..cf217fc 100644
+index e40ff88..71def0c 100644
 --- a/packages/client/src/promise/generated/types.ts
 +++ b/packages/client/src/promise/generated/types.ts
-@@ -4150,6 +4150,7 @@ export type ModelDefaultOutput = { location: LocationPublicRef; data: ModelInfo
+@@ -4319,6 +4319,7 @@ export type ModelDefaultOutput = { location: LocationPublicRef; data: ModelInfo
  export type ExperimentalGenerateTextInput = {
    readonly prompt: string
    readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
@@ -56,10 +56,10 @@ index 42b4dc3..cf217fc 100644
  
  export type ExperimentalGenerateTextOutput = GenerateTextResponse["data"]
 diff --git a/packages/core/src/generate.ts b/packages/core/src/generate.ts
-index adf7bd7..1f5cd1c 100644
+index cc83eb6..b5498f4 100644
 --- a/packages/core/src/generate.ts
 +++ b/packages/core/src/generate.ts
-@@ -33,6 +33,7 @@ import { ModelRetry } from "./model-retry.js"
+@@ -31,6 +31,7 @@ import { ModelRetry } from "./model-retry.js"
  export interface TextInput {
    readonly prompt: string
    readonly model?: Model.Ref
@@ -67,7 +67,7 @@ index adf7bd7..1f5cd1c 100644
  }
  
  export interface VideoInput {
-@@ -177,8 +178,29 @@ export const layer = Layer.effect(
+@@ -154,8 +155,31 @@ export const layer = Layer.effect(
            ai.request({
              model: resolved.model,
              prompt: input.prompt,
@@ -85,21 +85,23 @@ index adf7bd7..1f5cd1c 100644
 +                }
 +              : {}),
              // Gateways require session attribution even for a stateless call; no Session is stored.
--            headers: { "x-opencode-session": SessionID.create() },
-+            headers: {
-+              "x-opencode-session": input.experimental?.solucodeSuggestion.sessionID ?? SessionID.create(),
-+              ...(input.experimental?.solucodeSuggestion
-+                ? {
-+                    "x-opencode-session-id": input.experimental.solucodeSuggestion.sessionID,
-+                    "x-solucode-purpose": "prompt-suggestion",
-+                  }
-+                : {}),
+-            http: { headers: { "x-opencode-session": SessionID.create() } },
++            http: {
++              headers: {
++                "x-opencode-session": input.experimental?.solucodeSuggestion.sessionID ?? SessionID.create(),
++                ...(input.experimental?.solucodeSuggestion
++                  ? {
++                      "x-opencode-session-id": input.experimental.solucodeSuggestion.sessionID,
++                      "x-solucode-purpose": "prompt-suggestion",
++                    }
++                  : {}),
++              },
 +            },
            }),
          )
          .pipe(
 diff --git a/packages/core/test/generate.test.ts b/packages/core/test/generate.test.ts
-index adbe8a5..555c101 100644
+index 01600b1..6fe25a9 100644
 --- a/packages/core/test/generate.test.ts
 +++ b/packages/core/test/generate.test.ts
 @@ -25,6 +25,7 @@ import { ID, Info, Model, Ref, VariantID } from "@opencode/core/model"
@@ -110,7 +112,7 @@ index adbe8a5..555c101 100644
  import { Npm } from "@opencode/util/npm"
  import { Effect, Exit, Fiber, Layer } from "effect"
  import { TestClock } from "effect/testing"
-@@ -89,6 +90,30 @@ const retryIt = testEffect(
+@@ -88,6 +89,30 @@ const retryIt = testEffect(
    Generate.layer.pipe(Layer.provideMerge(Layer.mergeAll(resolver, TestLLM.testLayer(), generateDeps))),
  )
  
@@ -129,7 +131,7 @@ index adbe8a5..555c101 100644
 +    const [request] = yield* llm.requests()
 +    expect(request.maxTokens).toBe(128)
 +    expect(request.tools).toEqual([])
-+    expect(request.headers).toMatchObject({
++    expect(request.http?.headers).toMatchObject({
 +      "x-opencode-session": "ses_suggestion",
 +      "x-opencode-session-id": "ses_suggestion",
 +      "x-solucode-purpose": "prompt-suggestion",
@@ -141,17 +143,8 @@ index adbe8a5..555c101 100644
  it.effect("loads dynamic AI SDK models", () =>
    Effect.gen(function* () {
      const generate = yield* Generate.Service
-@@ -323,7 +348,7 @@ describe("image and decision generation", () => {
-         Provider.Info.make({
-           ...Provider.Info.empty(providerID),
-           activation: "enabled",
--          settings: 
-+          settings:
-             // A local host like LM Studio is enabled with no key.
-             providerID === "lmstudio"
-               ? { baseURL: "http://127.0.0.1:1234/v1", provider: "lmstudio", apiKey: "" }
 diff --git a/packages/protocol/src/groups/generate.ts b/packages/protocol/src/groups/generate.ts
-index fa261b6..c0ab95c 100644
+index 5f001e7..641b034 100644
 --- a/packages/protocol/src/groups/generate.ts
 +++ b/packages/protocol/src/groups/generate.ts
 @@ -1,5 +1,6 @@
@@ -193,10 +186,10 @@ index 2349bd3..f005f9e 100644
          return { data: { text: yield* generate.text(request.payload).pipe(Effect.mapError(generateError)) } }
        },
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index 306a305..9571b8d 100644
+index 813b6a1..a75412b 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
-@@ -1001,31 +1001,29 @@ function App() {
+@@ -1002,31 +1002,29 @@ function App() {
            local.agent.move(1)
          },
        },
@@ -252,7 +245,7 @@ index 306a305..9571b8d 100644
        ...(local.model.speed.list().length > 0
          ? [
 diff --git a/packages/tui/src/component/dialog-experiments.tsx b/packages/tui/src/component/dialog-experiments.tsx
-index cc70c26..5b23287 100644
+index 642f2d1..68be504 100644
 --- a/packages/tui/src/component/dialog-experiments.tsx
 +++ b/packages/tui/src/component/dialog-experiments.tsx
 @@ -17,6 +17,12 @@ type Experiment = {
@@ -269,7 +262,7 @@ index cc70c26..5b23287 100644
      id: "new-designs",
      title: "New designs",
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
-index 790d545..2a59378 100644
+index 3cf427b..9e16d1a 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
 @@ -72,6 +72,7 @@ import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
@@ -342,7 +335,7 @@ index 790d545..2a59378 100644
    let disposed = false
    let pasteQueue = Promise.resolve()
  
-@@ -1652,6 +1708,7 @@ export function Prompt(props: PromptProps) {
+@@ -1671,6 +1727,7 @@ export function Prompt(props: PromptProps) {
    })
  
    const placeholderText = createMemo(() => {
@@ -350,7 +343,7 @@ index 790d545..2a59378 100644
      const value = (() => {
        if (store.mode === "shell") {
          if (!shell().length) return undefined
-@@ -1803,6 +1860,11 @@ export function Prompt(props: PromptProps) {
+@@ -1822,6 +1879,11 @@ export function Prompt(props: PromptProps) {
                  </Show>
                </box>
              </Show>

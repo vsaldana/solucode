@@ -56,10 +56,10 @@ index 755ef46..f80fc5e 100644
      (effect) =>
        handlePromptErrors(
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
-index 5a39c07..c8a7919 100755
+index 2849cf5..56fe6f0 100755
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
-@@ -140,7 +140,9 @@ Effect.gen(function* () {
+@@ -141,7 +141,9 @@ Effect.gen(function* () {
      local: OPENCODE_LOCAL,
      args: loggedArgs,
    })
@@ -71,7 +71,7 @@ index 5a39c07..c8a7919 100755
    Effect.catchCause((cause) =>
      Effect.logError("cli process failed", {
 diff --git a/packages/cli/src/server-process.ts b/packages/cli/src/server-process.ts
-index 1c40512..912a60c 100644
+index 883a4d1..e8c8c9a 100644
 --- a/packages/cli/src/server-process.ts
 +++ b/packages/cli/src/server-process.ts
 @@ -19,6 +19,7 @@ import { ServiceRegistration } from "./services/service-registration"
@@ -1092,10 +1092,10 @@ index 0000000..15f0300
 +  },
 +)
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index 9571b8d..4d67be0 100644
+index a75412b..ce6c4dd 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
-@@ -1103,7 +1103,7 @@ function App() {
+@@ -1102,7 +1102,7 @@ function App() {
          ? [
              {
                name: "opencode.update",
@@ -1189,10 +1189,10 @@ index bd4a56c..fffd401 100644
              <Match when={current.type === "unavailable"}>
                <text fg={theme.text.muted} wrapMode="word">
 diff --git a/packages/tui/src/routes/home.tsx b/packages/tui/src/routes/home.tsx
-index 71e7b64..90e1a94 100644
+index 74389ff..c3c0fe3 100644
 --- a/packages/tui/src/routes/home.tsx
 +++ b/packages/tui/src/routes/home.tsx
-@@ -162,10 +162,10 @@ function UpdateNotification(props: { width: number }) {
+@@ -165,10 +165,10 @@ function UpdateNotification(props: { width: number }) {
                    </span>
                  </Show>
                  {remote
