@@ -1,0 +1,740 @@
+diff --git a/packages/ai/src/cache-policy.ts b/packages/ai/src/cache-policy.ts
+index 21e4627..b11180d 100644
+--- a/packages/ai/src/cache-policy.ts
++++ b/packages/ai/src/cache-policy.ts
+@@ -10,6 +10,12 @@
+ //
+ // Manual `cache: CacheHint` placements on individual parts are preserved and
+ // count against the four-breakpoint budget; auto only fills remaining slots.
++//
++// SOLUCODE: with four system parts or more (the base prompt, the model's
++// identity, the person's instructions and the project's) and no manual hints,
++// "auto" gives the last tool's breakpoint to the system part before the last
++// one. The first system part already caches the tools with it. Three parts or
++// fewer keep the placement above.
+ import { CacheHint, type CachePolicy, type CachePolicyObject, type CacheTTL } from "./schema/options.js"
+ import {
+   AssistantMessage,
+@@ -127,6 +133,17 @@ const markSystemBoundaries = (system: LLMRequest["system"], hint: CacheHint, bud
+   return changed ? next : system
+ }
+ 
++// SOLUCODE: the parts between the first and the last, nearest the last first, while the budget lasts.
++const markInnerSystem = (system: LLMRequest["system"], hint: CacheHint, budget: Budget): LLMRequest["system"] => {
++  let next = system
++  for (let index = system.length - 2; index > 0 && budget.remaining > 0; index--) {
++    if (next[index]!.cache) continue
++    budget.remaining -= 1
++    next = next.map((part, at) => (at === index ? { ...part, cache: hint } : part))
++  }
++  return next
++}
++
+ const lastIndexOfRole = (messages: ReadonlyArray<Message>, role: Message["role"]): number =>
+   messages.findLastIndex((m) => m.role === role)
+ 
+@@ -219,10 +236,15 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
+   if (!policy.tools && !policy.system && !policy.messages) return request
+ 
+   const hint = makeHint(requestTTL(request))
+-  const budget = { remaining: Math.max(0, BREAKPOINT_CAP - countHints(request)) }
+-  const tools = policy.tools ? markLastTool(request.tools, hint, budget) : request.tools
+-  const system = policy.system ? markSystemBoundaries(request.system, hint, budget) : request.system
++  const manual = countHints(request)
++  const budget = { remaining: Math.max(0, BREAKPOINT_CAP - manual) }
++  // SOLUCODE: the inner system parts are marked after the conversation tail, so the tail keeps its breakpoint. With
++  // manual hints the placement stays as it was.
++  const layered = policy === AUTO && request.system.length > 3 && manual === 0
++  const tools = policy.tools && !layered ? markLastTool(request.tools, hint, budget) : request.tools
++  const boundaries = policy.system ? markSystemBoundaries(request.system, hint, budget) : request.system
+   const messages = policy.messages ? markMessages(request.messages, policy.messages, hint, budget) : request.messages
++  const system = layered ? markInnerSystem(boundaries, hint, budget) : boundaries
+ 
+   if (tools === request.tools && system === request.system && messages === request.messages) return request
+   return { ...request, tools, system, messages }
+diff --git a/packages/ai/test/cache-policy.test.ts b/packages/ai/test/cache-policy.test.ts
+index f7f85a6..0b27ce8 100644
+--- a/packages/ai/test/cache-policy.test.ts
++++ b/packages/ai/test/cache-policy.test.ts
+@@ -97,6 +97,35 @@ describe("applyCachePolicy", () => {
+     }),
+   )
+ 
++  // SOLUCODE: the base prompt, the model's identity, the person's instructions and the project's.
++  it.effect("'auto' gives the last tool's breakpoint to the system part before the last one", () =>
++    Effect.gen(function* () {
++      const prepared = yield* compileRequest(
++        ai.request({
++          model: anthropicModel,
++          system: [
++            { type: "text", text: "Base agent" },
++            { type: "text", text: "Model identity" },
++            { type: "text", text: "Person instructions" },
++            { type: "text", text: "Project instructions" },
++          ],
++          tools: [{ name: "t1", description: "t1", inputSchema: { type: "object", properties: {} } }],
++          messages: [Message.user("first user"), Message.assistant("assistant reply"), Message.user("latest")],
++          cache: "auto",
++        }),
++      )
++      const body = prepared.body as {
++        tools: Array<{ cache_control?: unknown }>
++        system: Array<{ text: string; cache_control?: unknown }>
++        messages: Array<{ content: Array<{ cache_control?: unknown }> }>
++      }
++
++      expect(body.tools[0]?.cache_control).toBeUndefined()
++      expect(body.system.map((part) => part.cache_control !== undefined)).toEqual([true, false, true, true])
++      expect(body.messages.at(-1)?.content.at(-1)?.cache_control).toEqual({ type: "ephemeral" })
++    }),
++  )
++
+   it.effect("'auto' emits Anthropic cache markers on Vertex", () =>
+     Effect.gen(function* () {
+       const prepared = yield* compileRequest(
+diff --git a/packages/core/src/instruction-discovery.ts b/packages/core/src/instruction-discovery.ts
+index b7b6aaf..a6c46be 100644
+--- a/packages/core/src/instruction-discovery.ts
++++ b/packages/core/src/instruction-discovery.ts
+@@ -44,7 +44,11 @@ export interface Interface extends State.Transformable<Editor> {
+   // Read CLAUDE.md where no AGENTS.md exists, and ~/.claude/CLAUDE.md when the global AGENTS.md is missing.
+   readonly claude: boolean
+   readonly list: () => Effect.Effect<File[] | Instructions.Unavailable>
+-  readonly load: () => Effect.Effect<Instructions.List>
++  /**
++   * SOLUCODE: with `inProject`, the files it rejects (global ones, and those above the project) go in the person's part of
++   * the system prompt and the rest in the project's.
++   */
++  readonly load: (input?: { readonly inProject?: (path: string) => boolean }) => Effect.Effect<Instructions.List>
+ }
+ 
+ export const Options = Schema.Struct({
+@@ -81,7 +85,10 @@ export const layer = (options?: Options) =>
+         notify: () => bus.publish(Event.Updated, {}).pipe(Effect.asVoid),
+       })
+ 
+-      const source = (value: ReadonlyArray<File> | Instructions.Unavailable | Instructions.Removed) =>
++      const source = (
++        value: ReadonlyArray<File> | Instructions.Unavailable | Instructions.Removed,
++        inProject?: (path: string) => boolean,
++      ) =>
+         Instructions.make<ReadonlyArray<File>>({
+           key,
+           codec: Schema.toCodecJson(Files),
+@@ -90,6 +97,7 @@ export const layer = (options?: Options) =>
+             initial: render,
+             changed: renderUpdate,
+             removed: () => "Previously loaded instructions no longer apply.",
++            ...(inProject ? { split: (files: ReadonlyArray<File>) => split(files, inProject) } : {}),
+           },
+         })
+ 
+@@ -106,10 +114,10 @@ export const layer = (options?: Options) =>
+         transform: state.transform,
+         reload: state.reload,
+         list,
+-        load: Effect.fn("InstructionDiscovery.load")(function* () {
++        load: Effect.fn("InstructionDiscovery.load")(function* (input) {
+           const files = yield* list()
+-          if (!Array.isArray(files)) return source(files)
+-          return source(files.length === 0 ? Instructions.removed : files)
++          if (!Array.isArray(files)) return source(files, input?.inProject)
++          return source(files.length === 0 ? Instructions.removed : files, input?.inProject)
+         }),
+       })
+     }),
+@@ -139,6 +147,16 @@ function render(files: ReadonlyArray<File>) {
+   return files.map((file) => `Instructions from: ${file.path}\n${file.content}`).join("\n\n")
+ }
+ 
++// SOLUCODE: in order, the person's files, then the project's.
++function split(files: ReadonlyArray<File>, inProject: (path: string) => boolean) {
++  const person = files.filter((file) => !inProject(file.path))
++  const project = files.filter((file) => inProject(file.path))
++  return {
++    ...(person.length > 0 ? { person: render(person) } : {}),
++    ...(project.length > 0 ? { project: render(project) } : {}),
++  }
++}
++
+ function renderUpdate(previous: ReadonlyArray<File>, current: ReadonlyArray<File>) {
+   const changes = Instructions.diffByKey(
+     previous,
+diff --git a/packages/core/src/instructions/builtins.ts b/packages/core/src/instructions/builtins.ts
+index cb37589..acab1a0 100644
+--- a/packages/core/src/instructions/builtins.ts
++++ b/packages/core/src/instructions/builtins.ts
+@@ -68,6 +68,8 @@ const layer = Layer.effect(
+             Instructions.make({
+               key: Instructions.Key.make("core/date"),
+               codec: Schema.toCodecJson(Schema.String),
++              // SOLUCODE: the same for everyone, so it opens the person's part. The environment is the project's.
++              scope: "person",
+               read: DateTime.nowAsDate.pipe(Effect.map((date) => date.toDateString())),
+               render: {
+                 initial: (date) => `Today's date: ${date}`,
+diff --git a/packages/core/src/instructions/index.ts b/packages/core/src/instructions/index.ts
+index 962aab7..06001ba 100644
+--- a/packages/core/src/instructions/index.ts
++++ b/packages/core/src/instructions/index.ts
+@@ -25,6 +25,13 @@ export type Unavailable = typeof unavailable
+ export const removed = NonValue.Removed()
+ export type Removed = typeof removed
+ 
++/**
++ * SOLUCODE: where a source's initial text goes in the system prompt. The person's part (their global instructions and
++ * skills) comes before the project's (the environment, the repository's instructions and skills), and each part gets
++ * its own cache breakpoint, so a provider can reuse the person's part in another project.
++ */
++export type Scope = "person" | "project"
++
+ /**
+  * One composable instruction source over canonical JSON — the same
+  * representation that is hashed, stored, and replayed. `make` builds one from
+@@ -37,6 +44,10 @@ export interface Source {
+   readonly initial: (value: Schema.Json) => string | undefined
+   readonly changed: (previous: Schema.Json, current: Schema.Json) => string | undefined
+   readonly removed: (previous: Schema.Json) => string | undefined
++  /** SOLUCODE: the part its initial text goes in. Unset is the project's part. */
++  readonly scope?: Scope
++  /** SOLUCODE: splits the initial text between both parts, for a source that holds both kinds, such as skills. */
++  readonly split?: (value: Schema.Json) => { readonly person?: string; readonly project?: string } | undefined
+ }
+ 
+ export declare namespace Source {
+@@ -45,10 +56,13 @@ export declare namespace Source {
+     readonly key: Key
+     readonly codec: Schema.Codec<A, Schema.Json>
+     readonly read: Effect.Effect<A | Unavailable | Removed>
++    readonly scope?: Scope
+     readonly render: {
+       readonly initial: (current: A) => string
+       readonly changed: (previous: A, current: A) => string | undefined
+       readonly removed?: (previous: A) => string
++      /** SOLUCODE: the initial text split by part; an empty part is left out. */
++      readonly split?: (current: A) => { readonly person?: string; readonly project?: string }
+     }
+   }
+ }
+@@ -119,6 +133,15 @@ export function make<A>(source: Source.Definition<A>): List {
+           ? undefined
+           : requireText(source.key, "removed", source.render.removed(decoded))
+       },
++      ...(source.scope === undefined ? {} : { scope: source.scope }),
++      ...(source.render.split === undefined
++        ? {}
++        : {
++            split: (value: Schema.Json) => {
++              const decoded = decodeValue(value)
++              return decoded === undefined ? undefined : source.render.split?.(decoded)
++            },
++          }),
+     },
+   ]
+ }
+@@ -164,16 +187,33 @@ export function diff(observed: ReadResult, previous?: Values): Effect.Effect<Adm
+ export interface Rendered {
+   readonly key: Key
+   readonly text: string
++  /** SOLUCODE: set only for the person's part; unset is the project's part. A split source renders once per part. */
++  readonly scope?: "person"
+ }
+ 
+ export function renderInitial(value: List, values: Readonly<Record<string, Schema.Json>>): ReadonlyArray<Rendered> {
+-  return value.flatMap((source) => {
++  return value.flatMap((source): Rendered[] => {
+     if (!Object.hasOwn(values, source.key)) return []
++    const split = source.split?.(values[source.key])
++    if (split)
++      return [
++        ...(split.person ? [{ key: source.key, text: split.person, scope: "person" as const }] : []),
++        ...(split.project ? [{ key: source.key, text: split.project }] : []),
++      ]
+     const text = source.initial(values[source.key])
+-    return text === undefined ? [] : [{ key: source.key, text }]
++    if (text === undefined) return []
++    return [source.scope === "person" ? { key: source.key, text, scope: "person" } : { key: source.key, text }]
+   })
+ }
+ 
++/** SOLUCODE: the initial texts of each part, in source order: the person's part first, then the project's. */
++export function byScope(rendered: ReadonlyArray<Rendered>) {
++  return {
++    person: rendered.filter((part) => part.scope === "person"),
++    project: rendered.filter((part) => part.scope !== "person"),
++  }
++}
++
+ /** The text models see for rendered sources. */
+ export function join(rendered: ReadonlyArray<Rendered>) {
+   return render(rendered.map((part) => part.text))
+diff --git a/packages/core/src/machine/instructions.ts b/packages/core/src/machine/instructions.ts
+index a5c443c..3205863 100644
+--- a/packages/core/src/machine/instructions.ts
++++ b/packages/core/src/machine/instructions.ts
+@@ -46,6 +46,8 @@ const layer = Layer.effect(
+         return Instructions.make<ReadonlyArray<string>>({
+           key: Instructions.Key.make("core/machines"),
+           codec: Schema.toCodecJson(Schema.Array(Schema.String)),
++          // SOLUCODE: the person's paired machines.
++          scope: "person",
+           read: Effect.succeed((yield* flags.enabled("machines")) && names.length > 0 ? names : Instructions.removed),
+           render: {
+             initial: render,
+diff --git a/packages/core/src/mcp/instructions.ts b/packages/core/src/mcp/instructions.ts
+index 0c5733c..5228e7b 100644
+--- a/packages/core/src/mcp/instructions.ts
++++ b/packages/core/src/mcp/instructions.ts
+@@ -72,6 +72,8 @@ export const layer = Layer.effect(
+           Instructions.make<ReadonlyArray<Summary>>({
+             key: Instructions.Key.make("core/mcp-guidance"),
+             codec: Schema.toCodecJson(Schema.Array(Summary)),
++            // SOLUCODE: SOLUCODE reads MCP servers only from the person's config.
++            scope: "person",
+             read: Effect.succeed(value),
+             render: {
+               initial: render,
+diff --git a/packages/core/src/session/context.ts b/packages/core/src/session/context.ts
+index fbdb38b..4055c46 100644
+--- a/packages/core/src/session/context.ts
++++ b/packages/core/src/session/context.ts
+@@ -3,6 +3,8 @@ export * as SessionContext from "./context.js"
+ import { Model } from "../model.js"
+ import { Permission } from "../permission.js"
+ import { Context, Effect, Layer } from "effect"
++import path from "path"
++import { FSUtil } from "@opencode/util/fs-util"
+ import { Agent } from "../agent.js"
+ import type { SessionRequestKind } from "@opencode/plugin/effect/session"
+ import { CodeModeApi } from "../codemode/api.js"
+@@ -190,12 +192,13 @@ const layer = Layer.effect(
+         }),
+       })
+       const cwd = yield* sessionCwd.current(session.id)
++      const inProject = projectFile(location)
+       const loaded = yield* Effect.all(
+         {
+           builtins: builtins.load({ cwd: cwd && SessionCwd.describe(cwd, environment.id) }),
+           cwd: cwdInstructions.load(cwd, session.id),
+-          discovery: discovery.load(),
+-          skills: skillInstructions.load(policy),
++          discovery: discovery.load({ inProject }),
++          skills: skillInstructions.load(policy, inProject),
+           references: referenceInstructions.load(),
+           mcp: mcpInstructions.load(tools),
+           machines: machineInstructions.load(),
+@@ -206,22 +209,11 @@ const layer = Layer.effect(
+       return {
+         session,
+         agent: { ...agent, info: agent.info },
+-        // Ordered from most to least shared across sessions so the baseline stays a reusable
+-        // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
+-        // the date and environment, which vary by day and directory.
+-        instructions: Instructions.combine([
+-          CodeModeInstructions.make(tools.codeModeCatalog),
+-          loaded.mcp,
+-          loaded.references,
+-          loaded.skills,
+-          loaded.machines,
+-          loaded.discovery,
+-          loaded.builtins,
+-          loaded.cwd,
+-          loaded.entries,
+-          // Last: it changes whenever the user switches agents, so the sources above stay cached.
+-          AgentInstructions.make(agent.info),
+-        ]),
++        instructions: ordered({
++          ...loaded,
++          codemode: CodeModeInstructions.make(tools.codeModeCatalog),
++          agent: AgentInstructions.make(agent.info),
++        }),
+         tools,
+       }
+     })
+@@ -248,6 +240,43 @@ const layer = Layer.effect(
+   }),
+ )
+ 
++/** SOLUCODE: whether a file belongs to this project, as opposed to the person's global ones, URLs and built-in skills. */
++export const projectFile = (location: Pick<Location.Interface, "directory" | "project">) => (file: string) =>
++  path.isAbsolute(file) &&
++  (FSUtil.contains(location.project.directory, file) || FSUtil.contains(location.directory, file))
++
++/**
++ * SOLUCODE: ordered from most to least shared, so the baseline stays a reusable prompt-cache prefix. Each source goes in
++ * the person's part or the project's (`Instructions.Scope`), and each part keeps this order. The person's: the date, MCP
++ * guidance, machines, global instructions and global skills. The project's: the Code Mode catalog, the environment,
++ * the repository's instructions and skills, references, the cwd's instructions, API entries and the agent's.
++ */
++export const ordered = (sources: {
++  readonly builtins: Instructions.List
++  readonly codemode: Instructions.List
++  readonly mcp: Instructions.List
++  readonly machines: Instructions.List
++  readonly discovery: Instructions.List
++  readonly skills: Instructions.List
++  readonly references: Instructions.List
++  readonly cwd: Instructions.List
++  readonly entries: Instructions.List
++  readonly agent: Instructions.List
++}) =>
++  Instructions.combine([
++    sources.codemode,
++    sources.builtins,
++    sources.mcp,
++    sources.machines,
++    sources.discovery,
++    sources.skills,
++    sources.references,
++    sources.cwd,
++    sources.entries,
++    // Last: it changes whenever the user switches agents, so the sources above stay cached.
++    sources.agent,
++  ])
++
+ /** Variant IDs that minimize reasoning output, in preference order. */
+ const MINIMAL_REASONING_VARIANTS = ["none", "minimal", "low"].map((id) => Model.VariantID.make(id))
+ 
+diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
+index 2ee6c11..8be0bb4 100644
+--- a/packages/core/src/session/model-request.ts
++++ b/packages/core/src/session/model-request.ts
+@@ -112,6 +112,13 @@ export const baseTranscript = (input: {
+   readonly messages: ReadonlyArray<SessionMessage.Info>
+ }) => {
+   const providerMetadataKey = input.model.model.route.providerMetadataKey ?? input.model.model.provider
++  // SOLUCODE: the person's instructions and the project's go in separate parts, each with its own cache breakpoint, so
++  // a provider can reuse the base prompt and the person's part in another project. The project's part comes last.
++  const scoped = Instructions.byScope(input.initial)
++  const instructions = (rendered: ReadonlyArray<Instructions.Rendered>) => ({
++    ...SystemPart.make(Instructions.join(rendered)),
++    metadata: { experimental: { instructions: rendered.map(({ key, text }) => ({ key, text })) } },
++  })
+   return {
+     providerMetadataKey,
+     system: [
+@@ -120,10 +127,8 @@ export const baseTranscript = (input: {
+           ? input.agent.system
+           : SessionSystemPrompt.make(input.tools.definitions.map((tool) => tool.name)),
+       ),
+-      {
+-        ...SystemPart.make(Instructions.join(input.initial)),
+-        metadata: { experimental: { instructions: input.initial } },
+-      },
++      instructions(scoped.person),
++      instructions(scoped.project),
+     ].filter((part) => part.text.length > 0),
+     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
+     messages: input.messages.flatMap((message) =>
+diff --git a/packages/core/src/skill/instructions.ts b/packages/core/src/skill/instructions.ts
+index 0743670..909cd91 100644
+--- a/packages/core/src/skill/instructions.ts
++++ b/packages/core/src/skill/instructions.ts
+@@ -10,6 +10,8 @@ const Summary = Schema.Struct({
+   id: Skill.ID,
+   name: Skill.Name,
+   description: Schema.String,
++  // SOLUCODE: a skill of the project, listed in the project's part of the system prompt.
++  project: Schema.optional(Schema.Boolean),
+ })
+ type Summary = typeof Summary.Type
+ 
+@@ -32,6 +34,28 @@ const render = (skills: ReadonlyArray<Summary>) =>
+       : ["<available_skills>", ...entries(skills), "</available_skills>"]),
+   ].join("\n")
+ 
++// SOLUCODE: the person's skills first, with the guidance; the project's after them, in the project's part.
++const split = (skills: ReadonlyArray<Summary>) => {
++  const person = skills.filter((skill) => !skill.project)
++  const project = skills.filter((skill) => skill.project)
++  return {
++    ...(person.length > 0 ? { person: render(person) } : {}),
++    ...(project.length === 0
++      ? {}
++      : {
++          project:
++            person.length === 0
++              ? render(project)
++              : [
++                  "These skills come from this project, in addition to those listed before:",
++                  "<available_skills>",
++                  ...entries(project),
++                  "</available_skills>",
++                ].join("\n"),
++        }),
++  }
++}
++
+ const update = Instructions.listUpdate<Summary>({
+   key: (skill) => skill.id,
+   changed: (before, after) => before.name !== after.name || before.description !== after.description,
+@@ -46,8 +70,14 @@ const update = Instructions.listUpdate<Summary>({
+ })
+ 
+ export interface Interface {
+-  /** Lists skills the given policy does not deny; callers pass the session's effective permission policy. */
+-  readonly load: (policy: PermissionPolicy.Policy) => Effect.Effect<Instructions.List>
++  /**
++   * Lists skills the given policy does not deny; callers pass the session's effective permission policy. SOLUCODE: with
++   * `inProject`, the skills whose file it accepts go in the project's part of the system prompt.
++   */
++  readonly load: (
++    policy: PermissionPolicy.Policy,
++    inProject?: (path: string) => boolean,
++  ) => Effect.Effect<Instructions.List>
+ }
+ 
+ export class Service extends Context.Service<Service, Interface>()("@opencode/SkillInstructions") {}
+@@ -58,12 +88,19 @@ const layer = Layer.effect(
+     const skills = yield* Skill.Service
+ 
+     return Service.of({
+-      load: Effect.fn("SkillInstructions.load")(function* (policy) {
++      load: Effect.fn("SkillInstructions.load")(function* (policy, inProject) {
+         const available = Skill.available(yield* skills.list(), policy)
+           .flatMap((skill) =>
+             skill.description === undefined || skill.autoinvoke === false
+               ? []
+-              : [{ id: skill.id, name: skill.name, description: skill.description }],
++              : [
++                  {
++                    id: skill.id,
++                    name: skill.name,
++                    description: skill.description,
++                    ...(inProject?.(skill.path) ? { project: true } : {}),
++                  },
++                ],
+           )
+           .toSorted((a, b) => a.id.localeCompare(b.id))
+         return Instructions.make<ReadonlyArray<Summary>>({
+@@ -74,6 +111,7 @@ const layer = Layer.effect(
+             initial: render,
+             changed: update,
+             removed: () => "Skill guidance is no longer available. Do not use any previously listed skill.",
++            ...(inProject ? { split } : {}),
+           },
+         })
+       }),
+diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
+index cb86d5b..04a4dfe 100644
+--- a/packages/core/test/session-runner.test.ts
++++ b/packages/core/test/session-runner.test.ts
+@@ -2434,9 +2434,10 @@ describe("SessionRunnerLLM", () => {
+     })
+     yield* s.runPrompt("Second")
+ 
++    // SOLUCODE: the built-in instructions (here "Initial context") come before the skills.
+     expect(s.requests.map((request) => request.system.map((part) => part.text))).toEqual([
+-      [defaultSystem, fakeIdentity, "Build skills\n\nInitial context"],
+-      [defaultSystem, fakeIdentity, "Build skills\n\nInitial context"],
++      [defaultSystem, fakeIdentity, "Initial context\n\nBuild skills"],
++      [defaultSystem, fakeIdentity, "Initial context\n\nBuild skills"],
+     ])
+     expect(systemTexts(s.requests[1])).toContainEqual(expect.stringContaining("Reviewer skills"))
+   })
+@@ -2457,8 +2458,9 @@ describe("SessionRunnerLLM", () => {
+     })
+     yield* s.runPrompt("First")
+ 
++    // SOLUCODE: the built-in instructions (here "Initial context") come before the skills.
+     expect(s.requests.map((request) => request.system.map((part) => part.text))).toEqual([
+-      [defaultSystem, fakeIdentity, "Build skills\n\nInitial context"],
++      [defaultSystem, fakeIdentity, "Initial context\n\nBuild skills"],
+     ])
+   })
+ 
+diff --git a/packages/core/test/solucode-cache.test.ts b/packages/core/test/solucode-cache.test.ts
+new file mode 100644
+index 0000000..aacfbf6
+--- /dev/null
++++ b/packages/core/test/solucode-cache.test.ts
+@@ -0,0 +1,189 @@
++import os from "os"
++import path from "path"
++import { describe, expect } from "bun:test"
++import { Effect, Layer } from "effect"
++import { ai, Message, SystemPart } from "@opencode/ai/effect"
++import { AnthropicCompatible } from "@opencode/ai/providers/anthropic-compatible"
++import { compileRequest } from "@opencode/ai/testing"
++import { Agent } from "@opencode/core/agent"
++import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
++import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
++import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
++import { Instructions } from "@opencode/core/instructions/index"
++import { Location } from "@opencode/core/location"
++import { PermissionPolicy } from "@opencode/core/permission/policy"
++import { AbsolutePath } from "@opencode/core/schema"
++import { SessionContext } from "@opencode/core/session/context"
++import { SessionModelRequest } from "@opencode/core/session/model-request"
++import { SessionRunnerModel } from "@opencode/core/session/runner/model"
++import { Skill } from "@opencode/core/skill"
++import { SkillInstructions } from "@opencode/core/skill/instructions"
++import type { Tool } from "@opencode/core/tool"
++import { IdentityPlugin } from "@opencode/core/plugin/identity"
++import { Global } from "@opencode/util/global"
++import { LayerNode } from "@opencode/util/effect/layer-node"
++import { location } from "./fixture/location"
++import { testEffect } from "./lib/effect"
++
++// SOLUCODE: the instructions stay in the system prompt, ordered from the most shared to the most specific and split in
++// the person's part and the project's. Measured on 03-12-2026 through the router with Opus, a new session in another
++// folder reused only the tools and the base prompt: everything after the folder in the instructions was written again.
++
++const home = path.resolve("/home/ana")
++const globalAgents = new InstructionDiscovery.File({
++  path: path.join(home, ".config", "opencode", "AGENTS.md"),
++  content: "Answer in Chilean Spanish.",
++})
++const skill = (id: string, file: string) =>
++  Skill.Info.make({
++    id: Skill.ID.make(id),
++    name: Skill.Name.make(id),
++    description: `The ${id} skill`,
++    path: AbsolutePath.make(file),
++    content: `${id} guidance`,
++  })
++const globalSkill = skill("vs-versu", path.join(home, ".claude", "skills", "vs-versu", "SKILL.md"))
++
++const project = (name: string) => {
++  const directory = AbsolutePath.make(path.resolve(`/repos/${name}`))
++  return {
++    directory,
++    files: [
++      globalAgents,
++      new InstructionDiscovery.File({ path: path.join(directory, "AGENTS.md"), content: `Rules of ${name}.` }),
++    ],
++    skills: [globalSkill, skill(`${name}-deploy`, path.join(directory, ".claude", "skills", "deploy", "SKILL.md"))],
++  }
++}
++
++InstructionBuiltIns.probeWith(() =>
++  Promise.resolve(InstructionBuiltIns.PROGRAMS.map((name) => ({ name, found: name === "git" }))),
++)
++const temporary = os.tmpdir()
++const model = SessionRunnerModel.resolved(
++  AnthropicCompatible.configure({ apiKey: "test", baseURL: "https://router.test/api/v1" }).model("normal"),
++  {
++    capabilities: { tools: true, input: ["text"], output: ["text"] },
++    cost: [],
++    limit: { context: 200_000, output: 32_000 },
++  },
++)
++const identity = { name: "Modelo Normal", ref: model.ref }
++const agent = Agent.Info.make(Agent.Info.default(Agent.ID.make("build")))
++const tools = { definitions: [], execute: () => Effect.die("unused") } as unknown as Tool.Snapshot
++
++// The system prompt a session in `name` gets: the base prompt and the instruction parts.
++const system = (name: string) => {
++  const current = project(name)
++  const here = location({ directory: current.directory })
++  return Effect.gen(function* () {
++    const builtins = yield* InstructionBuiltIns.Service
++    const discovery = yield* InstructionDiscovery.Service
++    const skills = yield* SkillInstructions.Service
++    yield* discovery.transform((editor) => current.files.forEach((file) => editor.add(file)))
++    const inProject = SessionContext.projectFile(here)
++    const list = SessionContext.ordered({
++      builtins: yield* builtins.load(),
++      codemode: Instructions.empty,
++      mcp: Instructions.empty,
++      machines: Instructions.empty,
++      discovery: yield* discovery.load({ inProject }),
++      skills: yield* skills.load(PermissionPolicy.fromRules([]), inProject),
++      references: Instructions.empty,
++      cwd: Instructions.empty,
++      entries: Instructions.empty,
++      agent: Instructions.empty,
++    })
++    const observed = yield* Instructions.read(list).pipe(Effect.flatMap((read) => Instructions.diff(read)))
++    const values = Object.fromEntries(
++      Object.entries(observed.delta).flatMap(([key, hash]) =>
++        hash === "removed" ? [] : [[key, observed.blobs[hash]]],
++      ),
++    )
++    return SessionModelRequest.baseTranscript({
++      agent,
++      model,
++      tools,
++      initial: Instructions.renderInitial(list, values),
++      messages: [],
++    }).system
++  }).pipe(
++    Effect.provide(
++      AppNodeBuilder.build(
++        LayerNode.group([InstructionBuiltIns.node, InstructionDiscovery.node, SkillInstructions.node]),
++        [
++          Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(here))),
++          Global.node.replace(Global.layerWith({ config: temporary, tmp: temporary })),
++          Skill.node.replace(Layer.mock(Skill.Service, { list: () => Effect.succeed(current.skills) })),
++        ],
++      ),
++    ),
++  )
++}
++
++const it = testEffect(Layer.empty)
++
++describe("SOLUCODE cache by order", () => {
++  it.effect("orders the instructions from the most shared to the most specific, in two parts", () =>
++    Effect.gen(function* () {
++      const parts = (yield* system("alfa")).map((part) => part.text)
++      expect(parts).toHaveLength(3)
++      const [, person, own] = parts as [string, string, string]
++      // Where each piece starts, which must be found and in this order.
++      const inOrder = (text: string, pieces: string[]) => {
++        const at = pieces.map((piece) => text.indexOf(piece))
++        return at.every((index, position) => index >= 0 && (position === 0 || index > at[position - 1]!))
++      }
++
++      // The person's part: the date, the global instructions and the global skills.
++      expect(person.startsWith("Today's date:")).toBe(true)
++      expect(inOrder(person, ["Today's date:", "Answer in Chilean Spanish.", "<id>vs-versu</id>"])).toBe(true)
++      expect(person).not.toContain("alfa")
++      // The project's part: the environment with the folder, the repository's instructions and its skills.
++      expect(own.startsWith("Here is some useful information about the environment")).toBe(true)
++      expect(inOrder(own, ["<env>", "Rules of alfa.", "<id>alfa-deploy</id>"])).toBe(true)
++      expect(own).not.toContain("Answer in Chilean Spanish.")
++      expect(own).not.toContain("<id>vs-versu</id>")
++    }),
++  )
++
++  it.effect("keeps the person's part the same in another folder", () =>
++    Effect.gen(function* () {
++      const alfa = yield* system("alfa")
++      const beta = yield* system("beta")
++      expect(beta[0]?.text).toBe(alfa[0]?.text)
++      expect(beta[1]?.text).toBe(alfa[1]?.text)
++      expect(beta[2]?.text).not.toBe(alfa[2]?.text)
++    }),
++  )
++
++  it.effect("leaves an Anthropic request four breakpoints: base prompt, person, project and conversation", () =>
++    Effect.gen(function* () {
++      const prepared = yield* compileRequest(
++        ai.request({
++          model: model.model,
++          // The identity plugin puts the model's identity after the base prompt, as on every session request.
++          system: (yield* system("alfa")).flatMap((part, index) =>
++            index === 0 ? [part, SystemPart.make(IdentityPlugin.identity(identity))] : [part],
++          ),
++          tools: [{ name: "read", description: "Read a file", inputSchema: { type: "object", properties: {} } }],
++          messages: [Message.user("Hola"), Message.assistant("Hola, ¿qué reviso?"), Message.user("El README")],
++        }),
++      )
++      const body = prepared.body as {
++        tools: Array<{ cache_control?: unknown }>
++        system: Array<{ cache_control?: unknown }>
++        messages: Array<{ content: Array<{ cache_control?: unknown }> }>
++      }
++      // Base prompt (with the tools before it), identity, person and project.
++      expect(body.system.map((part) => part.cache_control)).toEqual([
++        { type: "ephemeral" },
++        undefined,
++        { type: "ephemeral" },
++        { type: "ephemeral" },
++      ])
++      expect(body.tools[0]?.cache_control).toBeUndefined()
++      expect(body.messages.at(-1)?.content.at(-1)?.cache_control).toEqual({ type: "ephemeral" })
++    }),
++  )
++})
