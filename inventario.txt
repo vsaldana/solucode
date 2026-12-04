@@ -55,6 +55,133 @@ stats.ts
 uninstall.ts
 upgrade.ts
 
+[comandos y opciones declarados: packages/cli/src/commands/commands.ts]
+(compartida) --answer
+(compartida) --auto
+(compartida) --continue
+(compartida) --dangerously-skip-permissions
+(compartida) --method
+(compartida) --print-logs
+(compartida) --prompt
+(compartida) --server
+(compartida) --session
+(compartida) --standalone
+(compartida) --url
+(compartida) --yolo
+acp
+acp --login
+api
+api --data
+api --header
+api --param
+auth
+auth export
+auth import
+auth list
+auth list --format
+auth login
+auth logout
+auth switch
+debug
+debug agents
+debug config
+debug heap-dump
+debug heap-dump --directory
+debug paths
+login
+machine
+machine add
+machine add --replace
+machine list
+machine remove
+machine update
+machine update --all
+machine update --force
+machine update --to
+machine update --wait
+mcp
+mcp add
+mcp add --env
+mcp add --global
+mcp add --header
+mcp add --url
+mcp auth
+mcp list
+mcp logout
+mini
+mini --agent
+mini --continue
+mini --demo
+mini --fork
+mini --model
+mini --prompt
+mini --replay
+mini --replay-limit
+mini --session
+models
+pair
+pair --remote
+pair --yes
+plugin
+plugin add
+plugin check
+plugin list
+plugin list --builtin
+plugin remove
+plugin update
+reload
+run
+run --agent
+run --archived
+run --continue
+run --file
+run --fork
+run --format
+run --model
+run --session
+run --thinking
+run --title
+run --worktree
+serve
+serve --cors
+serve --hostname
+serve --port
+serve --service
+serve --stdio
+service
+service get
+service restart
+service set
+service start
+service status
+service stop
+service unset
+session
+session delete
+session export
+session export --sanitize
+session import
+session import --directory
+session list
+session list --format
+session list --max-count
+stats
+stats --all
+stats --cost
+stats --days
+stats --full
+stats --json
+stats --limit
+stats --models
+stats --project
+stats --tools
+stats --year
+uninstall
+uninstall --dry-run
+uninstall --force
+upgrade
+upgrade --method
+
 [rutas del servicio: packages/server/src/handlers]
 agent.ts
 artifact.ts
@@ -145,6 +272,280 @@ vcs.ts
 voice.ts
 websearch.ts
 worktree.ts
+
+[rutas declaradas en el protocolo: packages/protocol/src]
+/api/agent GET (agent.list)
+/api/agent/:agentID GET (agent.get)
+/api/command GET (command.list)
+/api/config GET (config.get)
+/api/config/shell GET (config.shells)
+/api/credential GET (credential.list)
+/api/credential POST (credential.create)
+/api/credential/:credentialID DELETE (credential.remove)
+/api/credential/:credentialID PATCH (credential.update)
+/api/credential/:credentialID/activate POST (credential.activate)
+/api/debug/heap-dump POST (debug.heapDump)
+/api/debug/location DELETE (debug.location.evict)
+/api/debug/location GET (debug.location)
+/api/event GET (event.subscribe)
+/api/experimental/artifacts GET (artifacts.list)
+/api/experimental/artifacts POST (artifacts.create)
+/api/experimental/artifacts/:artifactID DELETE (artifacts.delete)
+/api/experimental/artifacts/:artifactID GET (artifacts.get)
+/api/experimental/artifacts/:artifactID PATCH (artifacts.update)
+/api/experimental/artifacts/:artifactID/view/* GET (artifacts.view)
+/api/experimental/artifacts/providers GET (artifacts.providers)
+/api/experimental/automation GET (automation.list)
+/api/experimental/automation POST (automation.create)
+/api/experimental/automation/:automationID DELETE (automation.delete)
+/api/experimental/automation/:automationID GET (automation.get)
+/api/experimental/automation/:automationID/pause POST (automation.pause)
+/api/experimental/automation/:automationID/resume POST (automation.resume)
+/api/experimental/blob GET (blob.list)
+/api/experimental/blob POST (blob.create)
+/api/experimental/blob/:blobID DELETE (blob.remove)
+/api/experimental/blob/:blobID GET (blob.get)
+/api/experimental/blob/:blobID PATCH (blob.update)
+/api/experimental/blob/:blobID/content GET (blob.content)
+/api/experimental/config PATCH (config.update)
+/api/experimental/flag GET (experimental.flag.get)
+/api/experimental/fs/watch DELETE (fs.unwatch)
+/api/experimental/fs/watch POST (fs.watch)
+/api/experimental/fs/write POST (fs.write)
+/api/experimental/generate POST (generate.textLegacy)
+/api/experimental/generate/decisions POST (generate.decisions)
+/api/experimental/generate/image POST (generate.image)
+/api/experimental/generate/text POST (generate.text)
+/api/experimental/generate/video POST (generate.video.create)
+/api/experimental/generate/video/:id GET (generate.video.get)
+/api/experimental/integration/wellknown POST (integration.wellknown.add)
+/api/experimental/job GET (job.list)
+/api/experimental/job/:id/cancel POST (job.cancel)
+/api/experimental/machine GET (machine.list)
+/api/experimental/machine POST (machine.add)
+/api/experimental/machine/:name DELETE (machine.remove)
+/api/experimental/machine/:name/update POST (machine.update)
+/api/experimental/mcp/:server DELETE (mcp.remove)
+/api/experimental/mcp/:server PUT (mcp.add)
+/api/experimental/mcp/:server/connect POST (mcp.connect)
+/api/experimental/mcp/:server/disconnect POST (mcp.disconnect)
+/api/experimental/media/:hash GET (media.get)
+/api/experimental/migration/v1 GET (migration.v1.status)
+/api/experimental/persistent-pty/:ptyID DELETE (persistentPty.remove)
+/api/experimental/persistent-pty/:ptyID GET (persistentPty.get)
+/api/experimental/persistent-pty/:ptyID PUT (persistentPty.update)
+/api/experimental/persistent-pty/:ptyID/connect-token POST (persistentPty.connectToken)
+/api/experimental/persistent-pty/:ptyID/snapshot GET (persistentPty.snapshot)
+/api/experimental/persistent-pty/handoff POST (persistentPty.handoff)
+/api/experimental/persistent-pty/shutdown POST (persistentPty.shutdown)
+/api/experimental/push GET (push.get)
+/api/experimental/push/device/:deviceID DELETE (push.device.remove)
+/api/experimental/push/device/:deviceID PATCH (push.device.update)
+/api/experimental/push/device/:deviceID PUT (push.device.register)
+/api/experimental/push/device/:deviceID/session/:sessionID DELETE (push.device.session.remove)
+/api/experimental/push/device/:deviceID/session/:sessionID PUT (push.device.session.set)
+/api/experimental/push/session/:sessionID DELETE (push.session.remove)
+/api/experimental/push/session/:sessionID PUT (push.session.set)
+/api/experimental/push/settings PUT (push.settings.set)
+/api/experimental/session/:sessionID/export GET (session.export)
+/api/experimental/session/:sessionID/instructions/entries GET (session.instructions.entry.list)
+/api/experimental/session/:sessionID/instructions/entries/:key DELETE (session.instructions.entry.remove)
+/api/experimental/session/:sessionID/instructions/entries/:key PUT (session.instructions.entry.put)
+/api/experimental/session/:sessionID/log GET (session.log)
+/api/experimental/session/:sessionID/skill POST (session.skill)
+/api/experimental/session/:sessionID/terminal GET (persistentPty.list)
+/api/experimental/session/:sessionID/terminal POST (persistentPty.create)
+/api/experimental/session/:sessionID/terminal/read GET (persistentPty.read)
+/api/experimental/session/:sessionID/wait POST (session.wait)
+/api/experimental/session/import POST (session.import)
+/api/experimental/session/stats GET (session.stats)
+/api/experimental/skill/:skillID/file/* GET (skill.file)
+/api/experimental/space/reset POST (space.reset)
+/api/experimental/space/subscribe POST (space.subscribe)
+/api/experimental/space/sync POST (space.sync)
+/api/experimental/space/unsubscribe POST (space.unsubscribe)
+/api/experimental/space/write POST (space.write)
+/api/experimental/usage/limits GET (usage.limits)
+/api/experimental/voice/models GET (voice.models)
+/api/experimental/voice/session POST (voice.session)
+/api/form GET (form.list)
+/api/fs/find GET (fs.find)
+/api/fs/list GET (fs.list)
+/api/fs/read/* GET (fs.read)
+/api/info GET (server.info)
+/api/integration GET (integration.list)
+/api/integration/:integrationID GET (integration.get)
+/api/integration/:integrationID/connect/command POST (integration.command.connect)
+/api/integration/:integrationID/connect/command/:attemptID DELETE (integration.command.cancel)
+/api/integration/:integrationID/connect/command/:attemptID GET (integration.command.status)
+/api/integration/:integrationID/connect/external POST (integration.connect.external)
+/api/integration/:integrationID/connect/key POST (integration.connect.key)
+/api/integration/:integrationID/connect/oauth POST (integration.oauth.connect)
+/api/integration/:integrationID/connect/oauth/:attemptID DELETE (integration.oauth.cancel)
+/api/integration/:integrationID/connect/oauth/:attemptID GET (integration.oauth.status)
+/api/integration/:integrationID/connect/oauth/:attemptID/complete POST (integration.oauth.complete)
+/api/location GET (location.get)
+/api/location/reload POST (location.reload)
+/api/mcp GET (mcp.list)
+/api/mcp/resource GET (mcp.resource.catalog)
+/api/model GET (model.list)
+/api/model/default GET (model.default)
+/api/pair POST (server.pair)
+/api/permission/request GET (permission.request.list)
+/api/permission/saved GET (permission.saved.list)
+/api/permission/saved/:id DELETE (permission.saved.remove)
+/api/permission/saved/:id PATCH (permission.saved.update)
+/api/plugin GET (plugin.list)
+/api/plugin/check POST (plugin.check)
+/api/plugin/gui GET (plugin.gui)
+/api/plugin/update POST (plugin.update)
+/api/provider GET (provider.list)
+/api/provider/:providerID GET (provider.get)
+/api/pty GET (pty.list)
+/api/pty POST (pty.create)
+/api/pty/:ptyID DELETE (pty.remove)
+/api/pty/:ptyID GET (pty.get)
+/api/pty/:ptyID PUT (pty.update)
+/api/pty/:ptyID/connect-token POST (pty.connectToken)
+/api/reference GET (reference.list)
+/api/rpc/:rpcID/:method POST (rpc.call)
+/api/session GET (session.list)
+/api/session POST (session.create)
+/api/session/:sessionID DELETE (session.remove)
+/api/session/:sessionID GET (session.get)
+/api/session/:sessionID PATCH (session.update)
+/api/session/:sessionID/agent POST (session.switchAgent)
+/api/session/:sessionID/background POST (session.background)
+/api/session/:sessionID/command POST (session.command)
+/api/session/:sessionID/compact POST (session.compact)
+/api/session/:sessionID/context GET (session.context)
+/api/session/:sessionID/diff GET (session.diff)
+/api/session/:sessionID/environment PUT (session.environment)
+/api/session/:sessionID/fork POST (session.fork)
+/api/session/:sessionID/form GET (session.form.list)
+/api/session/:sessionID/form POST (session.form.create)
+/api/session/:sessionID/form/:formID DELETE (session.form.cancel)
+/api/session/:sessionID/form/:formID GET (session.form.get)
+/api/session/:sessionID/form/:formID/reply POST (session.form.reply)
+/api/session/:sessionID/generate POST (session.generate)
+/api/session/:sessionID/inbox GET (session.inbox.list)
+/api/session/:sessionID/inbox/:inboxID DELETE (session.inbox.cancel)
+/api/session/:sessionID/inbox/:inboxID PATCH (session.inbox.update)
+/api/session/:sessionID/interrupt POST (session.interrupt)
+/api/session/:sessionID/message GET (session.messages)
+/api/session/:sessionID/message/:messageID GET (session.message)
+/api/session/:sessionID/model POST (session.switchModel)
+/api/session/:sessionID/move POST (session.move)
+/api/session/:sessionID/permission GET (session.permission.list)
+/api/session/:sessionID/permission POST (session.permission.create)
+/api/session/:sessionID/permission/:requestID GET (session.permission.get)
+/api/session/:sessionID/permission/:requestID/reply POST (session.permission.reply)
+/api/session/:sessionID/prompt POST (session.prompt)
+/api/session/:sessionID/revert DELETE (session.revert.clear)
+/api/session/:sessionID/revert/commit POST (session.revert.commit)
+/api/session/:sessionID/revert/stage POST (session.revert.stage)
+/api/session/:sessionID/shell POST (session.shell)
+/api/session/:sessionID/synthetic POST (session.synthetic)
+/api/session/:sessionID/view POST (session.view)
+/api/session/active GET (session.active)
+/api/shell GET (shell.list)
+/api/shell POST (shell.create)
+/api/shell/:id DELETE (shell.remove)
+/api/shell/:id GET (shell.get)
+/api/shell/:id/output GET (shell.output)
+/api/skill GET (skill.list)
+/api/vcs GET (vcs.get)
+/api/vcs/base GET (vcs.base)
+/api/vcs/branch GET (vcs.branch.list)
+/api/vcs/diff GET (vcs.diff)
+/api/vcs/init POST (vcs.init)
+/api/vcs/status GET (vcs.status)
+/api/websearch POST (websearch.query)
+/api/websearch/provider GET (websearch.providers)
+<BROWSER_TUNNEL_PATH> GET (browser.tunnel)
+<MACHINE_LINK_PATH> GET (machine.link)
+<MCP_CLIENT_PATH> GET (mcp.client)
+<PAIRING_CONNECT_PATH> GET (server.connect)
+<PERSISTENT_PTY_CONNECT_PATH> GET (persistentPty.connect)
+<PTY_CONNECT_PATH> GET (pty.connect)
+<`${MCP_CLIENT_PATH}/token`> POST (mcp.clientToken)
+<`${root}/:projectID`> PATCH (project.update)
+<`${root}/refresh`> POST (worktree.refresh)
+<root> DELETE (worktree.remove)
+<root> GET (project.list)
+<root> GET (worktree.list)
+<root> POST (worktree.create)
+
+[migraciones de la base: packages/core/src/database/migration]
+20260127222353_familiar_lady_ursula.ts
+20260211171708_add_project_commands.ts
+20260213144116_wakeful_the_professor.ts
+20260225215848_workspace.ts
+20260227213759_add_session_workspace_id.ts
+20260228203230_blue_harpoon.ts
+20260303231226_add_workspace_fields.ts
+20260309230000_move_org_to_state.ts
+20260312043431_session_message_cursor.ts
+20260323234822_events.ts
+20260410174513_workspace-name.ts
+20260413175956_chief_energizer.ts
+20260423070820_add_icon_url_override.ts
+20260427172553_slow_nightmare.ts
+20260428004200_add_session_path.ts
+20260501142318_next_venus.ts
+20260504145000_add_sync_owner.ts
+20260507164347_add_workspace_time.ts
+20260510033149_session_usage.ts
+20260511000411_data_migration_state.ts
+20260511173437_session-metadata.ts
+20260601010001_normalize_storage_paths.ts
+20260601202201_amazing_prowler.ts
+20260602002951_lowly_union_jack.ts
+20260602182828_add_project_directories.ts
+20260603001617_session_message_projection_indexes.ts
+20260603040000_session_message_projection_order.ts
+20260603141458_session_input_inbox.ts
+20260603160727_jittery_ezekiel_stane.ts
+20260604172448_event_sourced_session_input.ts
+20260605003541_add_session_context_snapshot.ts
+20260605042240_add_context_epoch_agent.ts
+20260611035744_credential.ts
+20260611192811_lush_chimera.ts
+20260612174303_project_dir_strategy.ts
+20260622142730_simplify_session_context_epoch.ts
+20260622170816_reset_v2_session_state.ts
+20260622202450_simplify_session_input.ts
+20260804233008_loose_psylocke.ts
+20260805200742_import_legacy_credentials.ts
+20260808023530_workspace_domain.ts
+20260811161259_execution_claim_attempts.ts
+20260812181746_session_inbox.ts
+20260812213948_worktree.ts
+20260819222447_session_viewed_state.ts
+20260823191254_nullable_workspace_binding.ts
+20260910120000_clear_v1_session_permission.ts
+20260923013825_project_time_active.ts
+20261007190000_azure_cli_external_credential.ts
+20261010180456_project_time_archived.ts
+20261024002554_session_allowance.ts
+20261024175301_drop_session_allowance.ts
+20261025123711_blob.ts
+20261025154125_drop_session_pending.ts
+20261026223005_schedule.ts
+20261029002625_session_part.ts
+20261029073502_session_time_busy.ts
+20261029165540_schedule_checks.ts
+20261030054400_job.ts
+20261116043204_automation.ts
+20261116181958_automation_event_position.ts
+20261116213417_automation_active_index.ts
+20261119211416_machine.ts
+20261120004954_machine-key.ts
+20261123115523_space.ts
+20261130201611_blob_catalog.ts
+20261201211559_inbox_wake_on_restart.ts
+20261202041631_blob_hash.ts
+20261202051500_blob_hash_cleanup.ts
 
 [herramientas: packages/core/src/tool/plugin]
 artifact.ts

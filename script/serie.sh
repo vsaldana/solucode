@@ -168,7 +168,8 @@ exportar() {
   done
   cp "$tmp/serie" "$parches/serie"
   echo "Exportados ${#nombres[@]} parches sobre $base; aplicados en orden dan el árbol de la rama."
-  git -C "$parches" status --short -- . || true
+  # Con PARCHES apuntando fuera de un repo no hay estado que mostrar.
+  git -C "$parches" status --short -- . 2>/dev/null || true
 }
 
 case "${1:-}" in

@@ -6,8 +6,9 @@
 #   Escribe Markdown en la salida estándar. Sin clon, trae las dos versiones a una carpeta temporal.
 #
 # Por cada parche dice si aplica tal cual (git apply estricto, lo que hace aplicar.sh), si se adapta solo con
-# una mezcla de tres vías (lo que hará «serie.sh rebasar») o si choca, y en qué archivos. Después compara el
-# inventario de superficie de las dos versiones de OpenCode. Termina con 0 aunque haya conflictos: informa.
+# una mezcla de tres vías (lo que hará «serie.sh rebasar») o si choca, y en qué archivos. Después dice qué
+# archivos sensibles cambiaron y compara el inventario de superficie de las dos versiones de OpenCode. Termina
+# con 0 aunque haya conflictos: informa.
 set -euo pipefail
 
 actual="${1:?falta la versión actual de OpenCode}"
@@ -115,10 +116,49 @@ comunes="$(LC_ALL=C comm -12 "$tmp/cambiados" "$tmp/nuestros" | wc -l | tr -d ' 
 bash "$raiz/script/inventario.sh" "$repo" "v$actual" > "$tmp/inventario-actual"
 bash "$raiz/script/inventario.sh" "$repo" "v$nueva" > "$tmp/inventario-nueva"
 
+# 5. Los archivos de los que cuelga algo que SOLUCODE promete. Un cambio ahí se lee aunque los parches apliquen
+#    y las pruebas pasen: el parche sigue calzando y el comportamiento alrededor puede ser otro.
+sensibles=(
+  "packages/cli/src/commands/commands.ts|comandos y opciones de la terminal"
+  "packages/cli/src/server-process.ts|arranque del servicio: por aquí pasa el cierre de la versión web"
+  "packages/cli/src/services|servicio de fondo, conexión con él y actualizador"
+  "packages/client/src/effect/service.ts|cómo la terminal encuentra, arranca y reemplaza al servicio"
+  "packages/server/src/middleware|quién puede hablarle al servicio"
+  "packages/server/src/process.ts|arranque del servidor y sus conexiones"
+  "packages/core/src/app.ts|el User-Agent con que el router reconoce la versión"
+  "packages/core/src/config/discovery.ts|de dónde se lee la configuración que deja el instalador"
+  "packages/core/src/managed-policy.ts|las policies de la configuración: solo el proveedor del router"
+  "packages/core/src/config/plugin/policy.ts|las policies de la configuración: solo el proveedor del router"
+  "packages/schema/src/config/policy.ts|las policies de la configuración: solo el proveedor del router"
+  "packages/core/src/permission|permisos de las herramientas"
+  "packages/schema/src/permission.ts|permisos de las herramientas"
+  "packages/schema/src/agent.ts|agentes"
+  "packages/core/src/session/runner/prompt|el texto de sistema base que recibe el modelo"
+  "packages/core/src/plugin/system-prompt|los textos de sistema por familia de modelo"
+  "packages/core/src/database/migration|la base de datos: una migración no tiene vuelta atrás"
+  "packages/cli/script/build.ts|cómo se compila el ejecutable"
+  "package.json|la versión de Bun y las dependencias de la raíz"
+)
+filas_sensibles=""
+for par in "${sensibles[@]}"; do
+  ruta="${par%%|*}"
+  motivo="${par#*|}"
+  cuenta="$(git diff --numstat "v$actual" "v$nueva" -- "$ruta" | awk '{ n++; mas += $1; menos += $2 } END { if (n) printf "%d|+%d −%d", n, mas, menos }')"
+  [ -n "$cuenta" ] || continue
+  nuestros="$(git diff --name-only "v$actual" "v$nueva" -- "$ruta" | LC_ALL=C sort -u | LC_ALL=C comm -12 - "$tmp/nuestros" | wc -l | tr -d ' ')"
+  filas_sensibles+="| \`$ruta\` | ${cuenta%%|*} | ${cuenta#*|} | $nuestros | $motivo |"$'\n'
+done
+
+if [ -n "$resumen" ]; then
+  cambio="OpenCode cambió: $resumen. De los $tocados archivos que tocan los parches, cambió $comunes."
+else
+  cambio="OpenCode no cambió entre estas dos versiones."
+fi
+
 cat <<EOF
 ## OpenCode $actual → $nueva
 
-OpenCode cambió: $resumen. De los $tocados archivos que tocan los parches, cambió $comunes.
+$cambio
 
 ### Parches
 
@@ -128,12 +168,35 @@ De $total parches, $solos se adaptan solos con mezcla de tres vías ($estrictos 
 |---|---|---|---|
 $filas
 Un parche que se adapta solo igual puede necesitar cambios: OpenCode pudo cambiar el comportamiento sin tocar
-las mismas líneas. Eso lo dicen las pruebas y los tipos.
+las mismas líneas. Eso lo dicen las pruebas, los tipos y la prueba de humo.
+
+### Archivos sensibles que cambiaron
+
+De estos cuelga algo que SOLUCODE promete. Su diferencia se lee aunque los parches apliquen:
+\`git diff v$actual v$nueva -- <ruta>\`.
+
+EOF
+if [ -n "$filas_sensibles" ]; then
+  echo "| ruta | archivos | líneas | de ellos, con parche | por qué importa |"
+  echo "|---|---|---|---|---|"
+  printf '%s' "$filas_sensibles"
+else
+  echo "Ninguno cambió."
+fi
+
+cat <<EOF
 
 ### Superficie que cambió en OpenCode
 
 Lo que sigue llegó o se fue en archivos que quizá ningún parche toca. Cada línea pide una decisión: si SOLUCODE
-lo quiere, lo cierra o le da lo mismo.
+lo quiere, lo cierra o le da lo mismo. Dos secciones pesan más que el resto:
+
+- **rutas declaradas en el protocolo**: quien se actualiza con otra terminal abierta queda con la terminal nueva
+  hablando con el servicio anterior, hasta que cierra las demás. Una ruta que se fue o cambió de forma se nota ahí.
+- **migraciones de la base**: el servicio nuevo migra la base al arrancar y el anterior ya no la puede abrir.
+  Con una migración nueva no hay vuelta atrás a la versión anterior sin restaurar la base.
+
+Las dos cosas las ejercita el paso «actualizacion» de \`script/humo.mjs\`, desde el release anterior.
 
 EOF
 seccion=""
