@@ -203,9 +203,13 @@ Desde `.17`:
   - `sort` con `o` en un grupo de opciones cortas, como `-o` o `-uof`, con cualquier abreviación de `--output` o con
     `--compress-program`, y `sort` de Windows con `/O`. En PowerShell, `sort` sin `.exe` es `Sort-Object` y no escribe.
   - `uniq` con dos archivos, contando `-` como archivo, como `uniq - salida`
-  - `rg --pre` y `--pre-glob`
+  - `rg --pre`, `--pre-glob` y `--hostname-bin`
   - `tree -o`, `-R` y `-H`
   - `tail -f`, `-F` y `--follow`, y `Get-Content -Wait`: siguen un log de fondo y no deben morir a los 120 segundos
+
+  En bash, una variable antes del comando también la saca, como `PATH=. ls` o `LD_PRELOAD=./x.so ls`, porque puede
+  cambiar lo que corre. Solo pasan las que cambian cómo se imprime: `LC_*`, `LANG`, `LANGUAGE`, `TZ`, `TERM`,
+  `COLUMNS`, `LINES`, `NO_COLOR` y `GREP_COLOR` o `GREP_COLORS`.
 
   Si la lectura falla, si el shell es `cmd.exe` o si algo no calza, el comando no es búsqueda y pasa al fondo. El
   nombre del shell se lee sin `.exe`, así que `pwsh.exe` en Linux también es PowerShell. La lista está en
@@ -228,6 +232,8 @@ Lo que no cubre:
 - Con `experimental.full_codemode` encendido, todo va por Code Mode: un comando que vence pasa al fondo, sea búsqueda o
   no, y el plazo se lee en milisegundos.
 - La regla de `NoClaude` es solo una instrucción: `read`, `glob` y `grep` no la bloquean.
+- PowerShell fuera de Windows se lee como en Windows. Allí `sort` es el de GNU y escribe con `-o`, y `> nul` crea un
+  archivo. Nadie del equipo usa pwsh en Linux.
 - Code Mode y las automatizaciones siguen como en OpenCode. Un plugin con el hook `shell.create.before` puede fijar
   otro plazo, porque el tope se aplica antes.
 
