@@ -275,8 +275,9 @@ de ella por quien agotó el suyo. Antes la bolsa abría a las 15:00. Desde `.18`
 - Si no hay espacio usa la forma corta, como "Cupo: 65%". Si tampoco cabe, no va. Nunca le quita espacio al agente,
   a YOLO ni al nombre del modelo.
 - Ocupa una línea que ya existía. Aparecer, cambiar o irse no mueve el texto, también con la lectura estable.
-- Nunca nombra el modelo que atiende: dice «Cupo», no el nombre del proveedor. Va en el celeste de la marca (`#00ABC1`), atenuado cuando el cuadro de escritura no tiene el foco. Sobre fondo claro
-  se oscurece a `#00798A` para que se lea.
+- Desde `.19` nunca nombra el modelo que atiende: dice «Cupo», no el nombre del proveedor. Va en el celeste de la
+  marca (`#00ABC1`), atenuado cuando el cuadro de escritura no tiene el foco. Sobre fondo claro se oscurece a
+  `#00798A` para que se lea.
 
 Lo saca del campo `cupo_claude` de `GET /api/v1/uso` del router, con la llave de `ROUTER_LLAVE`. Lo pide al abrir, al
 terminar cada respuesta (bien, con error o interrumpida) y cada 2 minutos. Va un pedido a la vez, con plazo de 3
