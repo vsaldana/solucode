@@ -4,6 +4,7 @@ SOLUCODE es OpenCode (licencia MIT, [anomalyco/opencode](https://github.com/anom
 
 Conserva la configuración (`%ProgramData%\opencode`, `~/.config/opencode`) y las variables `OPENCODE_*`. Los cambios están en `parches/`:
 
+- con Modelo Liviano, el razonamiento sin firma vuelve al modelo, la herramienta de comandos habla PowerShell, una búsqueda vacía dice que no hubo coincidencias y el entorno nombra los programas instalados. Las instrucciones van en dos partes, la de la persona y la del proyecto, para que la caché sirva en otro proyecto (secciones Modelo Liviano y Caché por orden).
 - el logo lleva un sigma blanco sobre un círculo turquesa antes de SOLUCODE, con «basado en OpenCode» debajo; se adapta al ancho de la terminal y también aparece al cerrar;
 - el comando es `solucode`, y `solucode --version` dice `solucode v2.4.2-solucode.11 (basado en OpenCode 2.4.2)`;
 - el título de la ventana dice SOLUCODE;
@@ -138,6 +139,112 @@ textos de más de 160 caracteres. Sin llave, sin red o con un router que no teng
 seguridad que trae y ninguno de uso. El código está en `packages/tui/src/component/tips-client.ts` y
 `packages/tui/src/feature-plugins/sidebar/consejos.tsx`, y las pruebas en `packages/tui/test/tips.test.tsx`.
 
+## Modelo Liviano
+
+Lo pidió Víctor el 03-12-2026. Modelo Liviano (`liviano` en el router) es DeepSeek V4.1 Flash por OpenRouter, con
+esfuerzo alto fijado en el router. Ese día se estudió Reasonix, un agente que funciona muy bien con Flash, y Víctor
+aprobó traer cinco de sus prácticas. Desde `.18`:
+
+- **El razonamiento vuelve sin firma.** OpenRouter entrega el razonamiento de Flash con la firma vacía, y OpenCode lo
+  descartaba en el turno siguiente. En una prueba real, el modelo pensó un número antes de usar una herramienta. Con el
+  razonamiento devuelto lo recordó. Sin él, inventó otro. La configuración ya aceptaba
+  `"compatibility": { "requireSignature": false }`, pero el esquema lo borraba al leerla. Ahora llega hasta el pedido,
+  en un modelo o en un proveedor. La configuración del PC de Víctor ya lo trae para `liviano`. Sin el ajuste, nada
+  cambia. Va en `packages/schema/src/model-compatibility.ts`.
+- **Comandos para Windows.** Cuando el shell es PowerShell, la descripción de la herramienta da lo que cambia respecto
+  de bash: `$null` en vez de `/dev/null`, `$env:NOMBRE`, y `Select-Object -First` o `-Last` en vez de head y tail. Pide
+  leer archivos con la herramienta de lectura y no con `Get-Content`, `cat` o `type`. Pide buscar con glob y grep y no
+  con `Get-ChildItem -Recurse`, `Select-String` o `findstr`. En Windows PowerShell 5.1 (`powershell.exe`) dice además
+  que `&&` y `||` no existen y qué usar en su lugar. Un comando que los usa fuera de comillas se rechaza antes de pedir
+  permiso y antes de correr. El mensaje da la alternativa: `;` para seguir pase lo que pase, o `if ($?) { ... }` para
+  seguir solo si el anterior funcionó. PowerShell 7 los acepta, y ahí no se rechaza nada. La revisión salta comillas,
+  here-strings, comentarios, el acento grave y lo que sigue a `--%`. Va en `packages/core/src/shell/windows-powershell.ts`
+  y en dos tramos de `packages/core/src/tool/plugin/shell.ts`: una línea en la descripción y el rechazo al comienzo de
+  `execute`.
+- **Sin coincidencias.** Cuando una búsqueda o una prueba de archivo termina sin mostrar nada, con código 0 o 1, el
+  resultado ya no dice solo "(no output)". Agrega que eso significa que no hubo coincidencias y que no repita la misma
+  búsqueda. Cuenta como búsqueda una línea en que cada comando es una búsqueda (`Select-String`, `findstr`,
+  `Get-ChildItem`, `Test-Path`, `where`, `rg`, `grep`, `find` y otros) o un filtro como `Select-Object`, y que no
+  escribe a un archivo. Reasonix lo agregó por una sesión que repitió la misma búsqueda seis veces. Va en
+  `packages/core/src/shell/result.ts`.
+- **Programas instalados.** El bloque de entorno dice cuáles de git, rg, python, node, npm, bun, gh, docker, go y
+  dotnet están en el PATH, y pide no intentar los que faltan. Los busca sin ejecutarlos, en ese orden y una vez por
+  proceso, para que el texto no cambie entre pedidos. La búsqueda parte al abrir la carpeta y el arranque no la espera.
+  Si tarda más de 2 segundos, el bloque no nombra programas. Va en `packages/core/src/instructions/builtins.ts`.
+- **Sugerencias completas.** Con Liviano, las sugerencias del próximo mensaje salían cortadas a mitad de frase, como
+  "¿Puedes sincronizar el reloj del servidor". Pedían 128 tokens y Flash los gastaba razonando. Ahora piden 1.024.
+  Contra el router real, la sugerencia sale completa en 2 segundos y usa 149 tokens. Opus en esfuerzo bajo usa 52 con
+  cualquier tope, así que su costo no cambia. Si una respuesta igual llega cortada por el tope, no se muestra. La
+  terminal no recibe la razón del corte, así que la descarta el servicio, en `packages/core/src/generate.ts`.
+
+Lo que no cubre:
+
+- El rechazo de `&&` mira el shell que elige la herramienta. Un entorno remoto con su propio shell no se revisa.
+- La lista de búsquedas no conoce `git grep` ni un comando dentro de `cmd /c`. Ahí sigue saliendo "(no output)".
+- Un python que solo abre la Microsoft Store cuenta como no instalado. Uno instalado desde la Store también, porque
+  aparece solo como alias.
+- Un programa instalado con SOLUCODE abierto no aparece en el bloque hasta abrirlo de nuevo.
+
+Las pruebas que no arman comandos de PowerShell están en `packages/core/test/solucode-liviano.test.ts` (rechazo,
+descripción, sin coincidencias y programas), `test/config/provider.test.ts` (de la configuración al pedido de
+Anthropic, sin red), `test/generate.test.ts` (el tope y la sugerencia cortada) y `test/instructions/builtins.test.ts`
+(el bloque de entorno). `test/tool-shell.test.ts` suma una que solo corre en Windows con `powershell.exe`: lee la
+descripción, rechaza `&&` sin pedir permiso y deja pasar `'a && b'`. Todas fallan sin el cambio. La de OpenCode
+`permissions compound commands separately` usa `;` en Windows, porque con `&&` el comando ahora se rechaza antes de
+pedir permiso.
+
+## Caché por orden
+
+Lo pidió Víctor el 03-12-2026. Se midió la caché de Anthropic con Opus por el router: tres sesiones nuevas con
+`solucode run -m router/normal`, una tras otra, dentro de los 5 minutos que dura.
+
+- En una carpeta A, sin caché previa, leyó 0 tokens y escribió 19.510.
+- En otra carpeta B leyó 6.113 y escribió 13.397.
+- En la carpeta A otra vez leyó 19.510 y escribió 0.
+
+Las herramientas y el prompt base, unos 6.000 tokens, ya se compartían entre proyectos. Lo demás se perdía. Las
+instrucciones iniciales iban en un solo bloque del prompt del sistema, con un solo punto de caché al final, y mezclaban
+lo de la persona con lo del proyecto: las skills globales y las del repo en una sola lista, el `AGENTS.md` global
+junto al del repo, y después la fecha y la carpeta. Anthropic guarda la caché solo en los puntos de caché, así que en
+otro proyecto se reescribía el bloque entero. Desde `.18`:
+
+- Las instrucciones siguen en el prompt del sistema, con la misma autoridad, pero en dos partes.
+- La parte de la persona trae la fecha, las guías de los servidores MCP, las máquinas, el `AGENTS.md` o `CLAUDE.md`
+  global y las skills globales.
+- La parte del proyecto trae el bloque de entorno (carpeta, git, temporal y programas), las instrucciones y skills del
+  repo, las referencias, las de la carpeta de trabajo, las que llegan por la API y las del agente.
+- Un archivo o una skill es del proyecto si está dentro de la carpeta del proyecto o de la de trabajo. Lo demás es de
+  la persona, también un `AGENTS.md` en una carpeta sobre el proyecto.
+- Un pedido a Anthropic queda con cuatro puntos de caché: el prompt base, que guarda también las herramientas, la parte
+  de la persona, la del proyecto y el final de la conversación. El de la persona antes iba en la última herramienta, que
+  no sumaba nada porque el prompt base viene justo después. El final de la conversación conserva el suyo.
+- DeepSeek y OpenRouter cachean por prefijo, sin puntos. A ellos les sirve el orden.
+- Los cambios a mitad de sesión siguen llegando igual, como actualización de instrucciones. El texto inicial es el
+  mismo en cada pedido de la sesión, y la parte de la persona es la misma en cualquier carpeta.
+
+No se movieron las instrucciones a la conversación, aunque Reasonix lo hace. Reasonix las saca del prompt para que el
+prompt y las herramientas sean iguales en todo proyecto. En Anthropic el orden es herramientas, prompt del sistema y
+mensajes, y la medición muestra que esa parte ya se compartía. Moverlas no ganaba caché y les bajaba la autoridad. Lo
+que faltaba era partir el bloque y ordenarlo.
+
+Lo que no cubre:
+
+- El punto de la persona se pone cuando el prompt del sistema tiene cuatro partes o más (base, identidad del modelo,
+  persona y proyecto) y nadie puso puntos a mano. Si no, los puntos quedan como en OpenCode.
+- Un plugin que agrega una parte al final del prompt del sistema corre los puntos, y la parte de la persona queda sin el
+  suyo.
+- Una sesión abierta antes de `.18` que tiene skills del repo recibe una vez la lista de skills de nuevo, como
+  actualización, porque cada skill guarda ahora si es del proyecto.
+- El catálogo de Code Mode, cuando existe, va al comienzo de la parte del proyecto.
+- Los modelos que no pasan por el router reciben el mismo orden y las mismas partes. Con Claude directo, por Bedrock o
+  por un gateway, el punto de la última herramienta pasa a la parte de la persona. En los demás proveedores la caché no
+  cambia.
+
+Las pruebas están en `packages/core/test/solucode-cache.test.ts` (el orden de las partes, la parte de la persona igual
+en otra carpeta y los cuatro puntos en un pedido de Anthropic) y `packages/ai/test/cache-policy.test.ts` (los puntos
+con cuatro partes). Fallan sin el cambio. Dos pruebas de OpenCode en `test/session-runner.test.ts` ahora esperan la
+fecha y el entorno antes de las skills.
+
 ## Búsquedas acotadas
 
 Lo pidió Víctor el 03-12-2026. Con DeepSeek V4.1 Flash detrás de Modelo Normal, una sesión pasó 12 de sus 16 minutos
@@ -223,7 +330,8 @@ No se generan al abrir el historial, después de errores ni mientras hay un borr
 
 Cada sugerencia hace una llamada breve adicional al modelo que respondió, sin herramientas.
 Envía solo texto del último intercambio, acotado a 3.000 caracteres de entrada y 5.000 de respuesta,
-y solicita hasta 128 tokens de salida. Puede decidir que no hay nada que sugerir.
+y solicita hasta 1.024 tokens de salida (128 hasta `.17`, ver Modelo Liviano). Puede decidir que no hay nada que sugerir.
+Una sugerencia que llega cortada por ese tope no se muestra.
 El consumo se registra en el router; el contador de la conversación de OpenCode no suma estas
 generaciones auxiliares. La solicitud incluye la sesión y `x-solucode-purpose: prompt-suggestion`,
 además de una instrucción de sistema que identifica la llamada automática. No agrega mensajes al historial.

@@ -8,6 +8,11 @@ set -euo pipefail
 if [ "$(uname -s)" = Linux ]; then
   (cd packages/core && bun run script/test.ts test/tool-shell.test.ts -t "caps a longer foreground timeout|caps only the foreground timeout|treats a foreground timeout of zero|stops a direct foreground command|does not stop a command run with background|still moves a Code Mode command|keeps a direct foreground command's deadline|moves a foreground timeout to the background|eventual failure|still cancels a timeout-promoted shell|records which call waits on a daemon command")
 fi
+# Modelo Liviano y caché por orden. No arman comandos de PowerShell, así que corren también en Windows.
+(cd packages/core && bun run script/test.ts test/solucode-liviano.test.ts test/solucode-cache.test.ts test/instructions/builtins.test.ts)
+(cd packages/core && bun run script/test.ts test/config/provider.test.ts -t "requireSignature")
+(cd packages/core && bun run script/test.ts test/session-runner.test.ts -t "selected-agent skill instructions after an agent switch|keeps the sampled agent when selection changes during observation")
+(cd packages/ai && bun test test/cache-policy.test.ts)
 (cd packages/tui && bun test --timeout 30000 --only-failures)
 (cd packages/protocol && bun test test/experimental-identifiers.test.ts)
 (cd packages/cli && bun test --timeout 30000 test/solucode-updater.test.ts test/solucode-service.test.ts test/retained-image.test.ts test/server-connection.test.ts test/solucode-web.test.ts)
