@@ -106,10 +106,10 @@ unset GIT_INDEX_FILE
 
 # 3. Cuánto cambió OpenCode, y cuánto de eso cae en archivos que tocan los parches.
 resumen="$(git diff --shortstat "v$actual" "v$nueva" | sed 's/^ *//')"
-git diff --name-only "v$actual" "v$nueva" | LC_ALL=C sort -u > "$tmp/opencode"
+git diff --name-only "v$actual" "v$nueva" | LC_ALL=C sort -u > "$tmp/cambiados"
 grep -h '^diff --git a/' "$parches"/*.patch | sed -E 's#^diff --git a/(.+) b/.+$#\1#' | LC_ALL=C sort -u > "$tmp/nuestros"
 tocados="$(wc -l < "$tmp/nuestros" | tr -d ' ')"
-comunes="$(LC_ALL=C comm -12 "$tmp/opencode" "$tmp/nuestros" | wc -l | tr -d ' ')"
+comunes="$(LC_ALL=C comm -12 "$tmp/cambiados" "$tmp/nuestros" | wc -l | tr -d ' ')"
 
 # 4. La superficie de una versión y de la otra, sin parches: lo que OpenCode agregó o quitó.
 bash "$raiz/script/inventario.sh" "$repo" "v$actual" > "$tmp/inventario-actual"
