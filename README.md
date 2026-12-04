@@ -484,10 +484,11 @@ irm https://router.conversus.digital/instalar.ps1 | iex
 - `script/humo.mjs` es la prueba de humo: corre de verdad el `solucode.exe` de un ZIP, en Windows, sin dependencias y sin salir a internet. Cada instalación de prueba vive en una carpeta temporal propia (perfil, AppData, ProgramData, base y puerto del servicio), así que no toca el SOLUCODE del equipo. Revisa, en orden:
   - el ZIP con las reglas del actualizador (la huella y tres archivos planos) y `--version` dentro de su plazo;
   - el servicio: dice su versión, pide contraseña y no atiende a un navegador;
+  - el ejecutable instalado en `%LOCALAPPDATA%\solucode`, como lo deja el instalador: solo desde esa ruta se sabe instalado y hace lo que hace en cada equipo (toma un candado antes de conectarse al servicio, y el servicio conserva un enlace a su imagen). Lo que sigue corre desde ahí;
   - con la configuración que deja el instalador del router, `models` lista solo los tres modelos del router;
   - una consulta completa contra un router falso: llega con el `User-Agent` `opencode/<canal>/<versión>/cli` y con la llave, que es lo que el router lee, y la respuesta sale por la terminal;
   - la herramienta de comandos: el modelo falso pide un comando y recibe su salida;
-  - la actualización desde el release anterior: la terminal nueva habla con el servicio anterior, que es lo que le pasa a quien se actualiza con otra terminal abierta, y después el servicio nuevo abre la base que dejó el anterior, con sus sesiones.
+  - la actualización desde el release anterior: con el servicio anterior abierto, el ejecutable instalado se cambia como lo cambia el actualizador y la terminal nueva habla con ese servicio, que es lo que le pasa a quien se actualiza con otra terminal abierta. Después el servicio nuevo abre la base que dejó el anterior, con sus sesiones.
 
   A mano: `node script/humo.mjs --zip <zip> --version <versión> [--anterior <zip del release anterior>]`. El entorno de la prueba pasa solo las variables del sistema: OpenCode toma por proveedor cualquier llave que encuentre en el entorno.
 
