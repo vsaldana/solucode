@@ -1,28 +1,46 @@
 diff --git a/packages/ai/src/cache-policy.ts b/packages/ai/src/cache-policy.ts
-index 21e4627..b11180d 100644
+index 21e4627..b33c726 100644
 --- a/packages/ai/src/cache-policy.ts
 +++ b/packages/ai/src/cache-policy.ts
-@@ -10,6 +10,12 @@
+@@ -10,6 +10,13 @@
  //
  // Manual `cache: CacheHint` placements on individual parts are preserved and
  // count against the four-breakpoint budget; auto only fills remaining slots.
 +//
-+// SOLUCODE: with four system parts or more (the base prompt, the model's
-+// identity, the person's instructions and the project's) and no manual hints,
-+// "auto" gives the last tool's breakpoint to the system part before the last
-+// one. The first system part already caches the tools with it. Three parts or
-+// fewer keep the placement above.
++// SOLUCODE: when two system parts or more carry instructions
++// (`metadata.experimental.instructions`, as OpenCode sets it on the person's
++// part and the project's) and there are no manual hints, "auto" marks the
++// first system part, the conversation tail and the last instruction parts,
++// wherever they are. The first system part already caches the tools, and a
++// part added after the instructions, such as a plugin's notice, gets none.
  import { CacheHint, type CachePolicy, type CachePolicyObject, type CacheTTL } from "./schema/options.js"
  import {
    AssistantMessage,
-@@ -127,6 +133,17 @@ const markSystemBoundaries = (system: LLMRequest["system"], hint: CacheHint, bud
+@@ -127,6 +134,34 @@ const markSystemBoundaries = (system: LLMRequest["system"], hint: CacheHint, bud
    return changed ? next : system
  }
  
-+// SOLUCODE: the parts between the first and the last, nearest the last first, while the budget lasts.
-+const markInnerSystem = (system: LLMRequest["system"], hint: CacheHint, budget: Budget): LLMRequest["system"] => {
++// SOLUCODE: the positions of the system parts that carry instructions.
++const instructionParts = (system: LLMRequest["system"]) =>
++  system.flatMap((part, index) => {
++    const experimental = part.metadata?.experimental
++    const instructions =
++      typeof experimental === "object" && experimental !== null && "instructions" in experimental
++        ? experimental.instructions
++        : undefined
++    return Array.isArray(instructions) ? [index] : []
++  })
++
++// SOLUCODE: marks the system parts at `indexes`, in that order, while the budget lasts.
++const markSystemParts = (
++  system: LLMRequest["system"],
++  indexes: ReadonlyArray<number>,
++  hint: CacheHint,
++  budget: Budget,
++): LLMRequest["system"] => {
 +  let next = system
-+  for (let index = system.length - 2; index > 0 && budget.remaining > 0; index--) {
++  for (const index of indexes) {
++    if (budget.remaining === 0) break
 +    if (next[index]!.cache) continue
 +    budget.remaining -= 1
 +    next = next.map((part, at) => (at === index ? { ...part, cache: hint } : part))
@@ -33,7 +51,7 @@ index 21e4627..b11180d 100644
  const lastIndexOfRole = (messages: ReadonlyArray<Message>, role: Message["role"]): number =>
    messages.findLastIndex((m) => m.role === role)
  
-@@ -219,10 +236,15 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
+@@ -219,10 +254,20 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
    if (!policy.tools && !policy.system && !policy.messages) return request
  
    const hint = makeHint(requestTTL(request))
@@ -42,35 +60,42 @@ index 21e4627..b11180d 100644
 -  const system = policy.system ? markSystemBoundaries(request.system, hint, budget) : request.system
 +  const manual = countHints(request)
 +  const budget = { remaining: Math.max(0, BREAKPOINT_CAP - manual) }
-+  // SOLUCODE: the inner system parts are marked after the conversation tail, so the tail keeps its breakpoint. With
-+  // manual hints the placement stays as it was.
-+  const layered = policy === AUTO && request.system.length > 3 && manual === 0
++  // SOLUCODE: the instruction parts are marked after the conversation tail, so the tail keeps its breakpoint. With
++  // manual hints, or fewer than two instruction parts, the placement stays as it was.
++  const instructed = instructionParts(request.system)
++  const layered = policy === AUTO && manual === 0 && instructed.length > 1
 +  const tools = policy.tools && !layered ? markLastTool(request.tools, hint, budget) : request.tools
-+  const boundaries = policy.system ? markSystemBoundaries(request.system, hint, budget) : request.system
++  const boundaries = !policy.system
++    ? request.system
++    : layered
++      ? markSystemParts(request.system, [0], hint, budget)
++      : markSystemBoundaries(request.system, hint, budget)
    const messages = policy.messages ? markMessages(request.messages, policy.messages, hint, budget) : request.messages
-+  const system = layered ? markInnerSystem(boundaries, hint, budget) : boundaries
++  const system = layered ? markSystemParts(boundaries, [...instructed].reverse(), hint, budget) : boundaries
  
    if (tools === request.tools && system === request.system && messages === request.messages) return request
    return { ...request, tools, system, messages }
 diff --git a/packages/ai/test/cache-policy.test.ts b/packages/ai/test/cache-policy.test.ts
-index f7f85a6..0b27ce8 100644
+index f7f85a6..d8acc0a 100644
 --- a/packages/ai/test/cache-policy.test.ts
 +++ b/packages/ai/test/cache-policy.test.ts
-@@ -97,6 +97,35 @@ describe("applyCachePolicy", () => {
+@@ -97,6 +97,37 @@ describe("applyCachePolicy", () => {
      }),
    )
  
-+  // SOLUCODE: the base prompt, the model's identity, the person's instructions and the project's.
-+  it.effect("'auto' gives the last tool's breakpoint to the system part before the last one", () =>
++  // SOLUCODE: the base prompt, the model's identity, the person's instructions, the project's and a plugin's notice.
++  it.effect("'auto' marks the instruction parts wherever they are, instead of the last tool and system part", () =>
 +    Effect.gen(function* () {
++      const instructions = { experimental: { instructions: [{ key: "core/date", text: "Today" }] } }
 +      const prepared = yield* compileRequest(
 +        ai.request({
 +          model: anthropicModel,
 +          system: [
 +            { type: "text", text: "Base agent" },
 +            { type: "text", text: "Model identity" },
-+            { type: "text", text: "Person instructions" },
-+            { type: "text", text: "Project instructions" },
++            { type: "text", text: "Person instructions", metadata: instructions },
++            { type: "text", text: "Project instructions", metadata: instructions },
++            { type: "text", text: "A plugin's notice" },
 +          ],
 +          tools: [{ name: "t1", description: "t1", inputSchema: { type: "object", properties: {} } }],
 +          messages: [Message.user("first user"), Message.assistant("assistant reply"), Message.user("latest")],
@@ -84,7 +109,7 @@ index f7f85a6..0b27ce8 100644
 +      }
 +
 +      expect(body.tools[0]?.cache_control).toBeUndefined()
-+      expect(body.system.map((part) => part.cache_control !== undefined)).toEqual([true, false, true, true])
++      expect(body.system.map((part) => part.cache_control !== undefined)).toEqual([true, false, true, true, false])
 +      expect(body.messages.at(-1)?.content.at(-1)?.cache_control).toEqual({ type: "ephemeral" })
 +    }),
 +  )
@@ -161,7 +186,7 @@ index b7b6aaf..a6c46be 100644
    const changes = Instructions.diffByKey(
      previous,
 diff --git a/packages/core/src/instructions/builtins.ts b/packages/core/src/instructions/builtins.ts
-index cb37589..acab1a0 100644
+index 321a423..036e665 100644
 --- a/packages/core/src/instructions/builtins.ts
 +++ b/packages/core/src/instructions/builtins.ts
 @@ -68,6 +68,8 @@ const layer = Layer.effect(
@@ -545,10 +570,10 @@ index cb86d5b..04a4dfe 100644
  
 diff --git a/packages/core/test/solucode-cache.test.ts b/packages/core/test/solucode-cache.test.ts
 new file mode 100644
-index 0000000..aacfbf6
+index 0000000..2b80b97
 --- /dev/null
 +++ b/packages/core/test/solucode-cache.test.ts
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,217 @@
 +import os from "os"
 +import path from "path"
 +import { describe, expect } from "bun:test"
@@ -571,10 +596,16 @@ index 0000000..aacfbf6
 +import { SkillInstructions } from "@opencode/core/skill/instructions"
 +import type { Tool } from "@opencode/core/tool"
 +import { IdentityPlugin } from "@opencode/core/plugin/identity"
++import { Plugin } from "@opencode/core/plugin"
++import { PluginHooks } from "@opencode/core/plugin/hooks"
++import { PluginHost } from "@opencode/core/plugin/host"
++import { Session } from "@opencode/core/session"
++import { OpenCodeTools } from "@opencode/core/tool/plugin/opencode"
 +import { Global } from "@opencode/util/global"
 +import { LayerNode } from "@opencode/util/effect/layer-node"
 +import { location } from "./fixture/location"
 +import { testEffect } from "./lib/effect"
++import { PluginTestLayer } from "./plugin/fixture"
 +
 +// SOLUCODE: the instructions stay in the system prompt, ordered from the most shared to the most specific and split in
 +// the person's part and the project's. Measured on 03-12-2026 through the router with the main model, a new session in another
@@ -707,16 +738,37 @@ index 0000000..aacfbf6
 +      expect(beta[2]?.text).not.toBe(alfa[2]?.text)
 +    }),
 +  )
++})
 +
-+  it.effect("leaves an Anthropic request four breakpoints: base prompt, person, project and conversation", () =>
++const pluginIt = testEffect(PluginTestLayer)
++
++describe("SOLUCODE cache by order, with the plugins of a session", () => {
++  pluginIt.effect("leaves an Anthropic request four breakpoints: base prompt, person, project and conversation", () =>
 +    Effect.gen(function* () {
++      const plugins = yield* Plugin.Service
++      const hooks = yield* PluginHooks.Service
++      // The real plugin that ends the system prompt with a notice about worktrees when the session has `execute`, as
++      // Build and General do.
++      yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
++      const event = yield* hooks.trigger("session", "context", {
++        sessionID: Session.ID.make("ses_solucode_cache"),
++        agent: agent.id,
++        model: model.ref,
++        // The identity plugin puts the model's identity after the base prompt, as on every session request.
++        system: (yield* system("alfa")).flatMap((part, index) =>
++          index === 0 ? [part, SystemPart.make(IdentityPlugin.identity(identity))] : [part],
++        ),
++        messages: [],
++        tools: { execute: { description: "execute", input: {} } },
++        options: {},
++      })
++      expect(event.system).toHaveLength(5)
++      expect(event.system.at(-1)?.text).toContain("When you create a worktree")
++
 +      const prepared = yield* compileRequest(
 +        ai.request({
 +          model: model.model,
-+          // The identity plugin puts the model's identity after the base prompt, as on every session request.
-+          system: (yield* system("alfa")).flatMap((part, index) =>
-+            index === 0 ? [part, SystemPart.make(IdentityPlugin.identity(identity))] : [part],
-+          ),
++          system: event.system,
 +          tools: [{ name: "read", description: "Read a file", inputSchema: { type: "object", properties: {} } }],
 +          messages: [Message.user("Hola"), Message.assistant("Hola, ¿qué reviso?"), Message.user("El README")],
 +        }),
@@ -726,12 +778,13 @@ index 0000000..aacfbf6
 +        system: Array<{ cache_control?: unknown }>
 +        messages: Array<{ content: Array<{ cache_control?: unknown }> }>
 +      }
-+      // Base prompt (with the tools before it), identity, person and project.
++      // Base prompt (with the tools before it), identity, person, project and the worktree notice.
 +      expect(body.system.map((part) => part.cache_control)).toEqual([
 +        { type: "ephemeral" },
 +        undefined,
 +        { type: "ephemeral" },
 +        { type: "ephemeral" },
++        undefined,
 +      ])
 +      expect(body.tools[0]?.cache_control).toBeUndefined()
 +      expect(body.messages.at(-1)?.content.at(-1)?.cache_control).toEqual({ type: "ephemeral" })

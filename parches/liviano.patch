@@ -22,7 +22,7 @@ index 928e607..d50cfee 100644
      })
  
 diff --git a/packages/core/src/instructions/builtins.ts b/packages/core/src/instructions/builtins.ts
-index dd62e55..cb37589 100644
+index dd62e55..321a423 100644
 --- a/packages/core/src/instructions/builtins.ts
 +++ b/packages/core/src/instructions/builtins.ts
 @@ -1,5 +1,6 @@
@@ -120,7 +120,7 @@ index dd62e55..cb37589 100644
        preferTemporary(local.temporary),
      ])
    if (cwd.machine)
-@@ -92,7 +132,25 @@ function environment(
+@@ -92,7 +132,21 @@ function environment(
        `  Machine: ${cwd.machine}`,
        `  Commands and relative paths run on ${cwd.machine}, not on this server.`,
      ])
@@ -133,34 +133,31 @@ index dd62e55..cb37589 100644
 +  ])
 +}
 +
-+/** SOLUCODE: which programs this computer has, so the model does not spend a call finding out. */
++/**
++ * SOLUCODE: which programs this computer has, so the model does not spend a call finding out. Only those found: the
++ * probe reads the service's PATH, which can miss a program the user's terminal has, so a missing one is not stated.
++ */
 +export function installedPrograms(programs: Programs | undefined) {
-+  if (!programs) return []
-+  const found = programs.filter((program) => program.found).map((program) => program.name)
-+  const missing = programs.filter((program) => !program.found).map((program) => program.name)
-+  return [
-+    ...(found.length > 0 ? [`  Installed programs: ${found.join(", ")}`] : []),
-+    ...(missing.length > 0
-+      ? [`  Not installed: ${missing.join(", ")}. Do not try them. If a task needs one, tell the user.`]
-+      : []),
-+  ]
++  const found = (programs ?? []).filter((program) => program.found).map((program) => program.name)
++  return found.length > 0 ? [`  Installed programs: ${found.join(", ")}`] : []
  }
  
  const box = (lines: ReadonlyArray<string>) => ["<env>", ...lines, "</env>"].join("\n")
 diff --git a/packages/core/src/shell/result.ts b/packages/core/src/shell/result.ts
-index 5bc18ad..0bc6128 100644
+index 5bc18ad..5bcb9f9 100644
 --- a/packages/core/src/shell/result.ts
 +++ b/packages/core/src/shell/result.ts
-@@ -3,6 +3,8 @@ export * as ShellResult from "./result.js"
+@@ -3,6 +3,9 @@ export * as ShellResult from "./result.js"
  import os from "os"
  import type { Shell } from "@opencode/schema/shell"
  import { BackgroundResult } from "../session/background-result.js"
 +import { ShellScan } from "./scan.js"
++import { ShellSearch } from "./search.js"
 +import { ShellSelect } from "./select.js"
  
  export type Result = {
    info: Shell.Info
-@@ -21,8 +23,10 @@ export const unavailable: Shell.Output = {
+@@ -21,8 +24,10 @@ export const unavailable: Shell.Output = {
  }
  
  export function output(result: Result): Output {
@@ -172,16 +169,18 @@ index 5bc18ad..0bc6128 100644
      truncated: result.capture?.truncated ?? false,
      ...(result.info.exit !== undefined ? { exit: result.info.exit } : {}),
      ...(result.info.signal !== undefined ? { signal: result.info.signal } : {}),
-@@ -31,6 +35,97 @@ export function output(result: Result): Output {
+@@ -31,6 +36,58 @@ export function output(result: Result): Output {
    }
  }
  
-+// SOLUCODE: what a search or a file test that printed nothing means, as otro agente says it (runtime/agent/silent_exit.go).
-+// One session there repeated the same search six times because an empty result read like a broken one.
++// SOLUCODE: what an empty result means, as otro agente says it (runtime/agent/silent_exit.go). One session there repeated
++// the same search six times because an empty result read like a broken one. A listing that prints nothing is an empty
++// folder, not a file that was not found.
 +export const NO_MATCH =
-+  "The command printed nothing. For a search or a file test, that means nothing matched: do not run the same search again. Change the pattern or the folder, or tell the user it was not found."
++  "For a search or a file test this means no match. For a listing, the folder is empty. Running the same command again gives the same result."
 +
-+// Commands that search or test for files, and the ones that may share a pipeline with them without writing anything.
++// Commands that search, test for files or list a folder. Lowercase, without `.exe`. ShellSearch decides that the whole
++// line only reads: these say that it looked for something, as opposed to only reading or shaping text.
 +const SEARCHES = new Set([
 +  "select-string",
 +  "sls",
@@ -192,69 +191,28 @@ index 5bc18ad..0bc6128 100644
 +  "ls",
 +  "test-path",
 +  "where",
-+  "where.exe",
-+  "get-command",
-+  "gcm",
-+  "which",
 +  "rg",
 +  "grep",
-+  "egrep",
-+  "fgrep",
 +  "find",
 +  "fd",
++  "locate",
++  "tree",
 +])
-+const FILTERS = new Set([
-+  "select-object",
-+  "select",
-+  "sort-object",
-+  "sort",
-+  "where-object",
-+  "?",
-+  "foreach-object",
-+  "%",
-+  "measure-object",
-+  "measure",
-+  "out-string",
-+  "format-table",
-+  "ft",
-+  "format-list",
-+  "fl",
-+  "head",
-+  "tail",
-+  "wc",
-+  "uniq",
-+  "cut",
-+  "set-location",
-+  "sl",
-+  "cd",
-+  "push-location",
-+])
-+// A redirect that throws the output away, as opposed to one that writes it to a file.
-+const DISCARDED = /^(\$null|\/dev\/null|nul|&\d)$/i
 +
-+const commandName = (word: string) => {
-+  const base = word.split(/[\\/]/).at(-1)?.toLowerCase() ?? ""
-+  return SEARCHES.has(base) ? base : base.replace(/\.exe$/, "")
-+}
-+
-+/** Whether every command in the line only searches, tests for files or filters, and at least one searches. */
++/** Whether the line only reads, as ShellSearch tells, and at least one of its commands searches, tests or lists. */
 +export function searchOnly(command: string, shell: string) {
-+  const name = ShellSelect.name(shell)
-+  const scanned = ShellSelect.ps(shell)
++  if (!ShellSearch.is(command, shell)) return false
++  const shellName = ShellSelect.name(shell).replace(/\.(?:exe|com)$/, "")
++  const powershell = ShellSelect.ps(shellName)
++  const scanned = powershell
 +    ? ShellScan.scanPowerShell(command)
-+    : ShellScan.scan(command, name === "bash" || name === "zsh" ? name : "posix")
-+  if (scanned.kind === "opaque" || scanned.commands.length === 0) return false
-+  const names = scanned.commands.map((item) => commandName(item.words[0] ?? ""))
-+  if (!names.every((item) => SEARCHES.has(item) || FILTERS.has(item))) return false
-+  if (!names.some((item) => SEARCHES.has(item))) return false
-+  // `rg foo > out.txt` prints nothing because it wrote a file: that is not an empty search.
-+  return scanned.commands.every((item) => {
-+    let rest = item.resource
-+    for (const raw of item.rawWords) {
-+      const at = rest.indexOf(raw)
-+      if (at >= 0) rest = `${rest.slice(0, at)} ${rest.slice(at + raw.length)}`
-+    }
-+    return Array.from(rest.matchAll(/[\d*]?>>?\s*(\S+)/g)).every((match) => DISCARDED.test(match[1] ?? ""))
++    : ShellScan.scan(command, shellName === "bash" || shellName === "zsh" ? shellName : "posix")
++  if (scanned.kind === "opaque") return false
++  return scanned.commands.some((item) => {
++    const word = (item.words[0] ?? "").toLowerCase()
++    // In PowerShell `where` is Where-Object, which filters. `where.exe` is the program that looks for files.
++    if (powershell && word === "where") return false
++    return SEARCHES.has(word.replace(/\.(?:exe|com)$/, ""))
 +  })
 +}
 +
@@ -272,10 +230,10 @@ index 5bc18ad..0bc6128 100644
  // `notice` are its two parts, so a renderer can show the output like a finished call's, then the notice.
 diff --git a/packages/core/src/shell/windows-powershell.ts b/packages/core/src/shell/windows-powershell.ts
 new file mode 100644
-index 0000000..fe571a6
+index 0000000..a6166c2
 --- /dev/null
 +++ b/packages/core/src/shell/windows-powershell.ts
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,117 @@
 +export * as WindowsPowerShell from "./windows-powershell.js"
 +
 +import { ShellSelect } from "./select.js"
@@ -308,31 +266,38 @@ index 0000000..fe571a6
 +  return `Windows PowerShell 5.1 does not accept ${operator}, so the command was not run. Use ; to run the next command whatever happens, if ($?) { ... } to run it only when the previous one succeeded, or if (-not $?) { ... } in place of ||. Separate calls also work.`
 +}
 +
++// PowerShell reads typographic quotes as plain ones: any quote of a kind opens a string and any of the same kind closes
++// it, so “a && b” is text.
++const SINGLE = new Set(["'", "‘", "’", "‚", "‛"])
++const DOUBLE = new Set(['"', "“", "”", "„"])
++
 +/**
-+ * The first `&&` or `||` PowerShell would parse as an operator: outside quotes, here-strings, comments and escapes, and
-+ * before a `--%` that hands the rest of the line to a native program. ShellScan splits commands at these operators too,
-+ * but does not say which separator it found.
++ * The first `&&` or `||` PowerShell would parse as an operator: outside quotes, here-strings, comments and escapes.
++ * A `--%` does not hide them: Windows PowerShell 5.1 rejects `cmd /c --% a && b` too. ShellScan splits commands at
++ * these operators, but does not say which separator it found.
 + */
 +export function chainOperator(command: string): "&&" | "||" | undefined {
 +  let index = 0
 +  while (index < command.length) {
 +    const char = command[index]!
-+    const next = command[index + 1]
++    const next = command[index + 1] ?? ""
 +    const previous = index === 0 ? "\n" : command[index - 1]!
-+    const tokenStart = /[\s;|&(){}]/.test(previous)
++    // A comment starts a token: after a space, an operator or a closing quote (`'a'#b` is `a` and a comment).
++    const tokenStart = /[\s;|&(){}]/.test(previous) || SINGLE.has(previous) || DOUBLE.has(previous)
 +    // A here-string opens at the end of a line and closes with '@ or "@ at the start of a line.
-+    if (char === "@" && (next === "'" || next === '"') && /^[ \t]*\r?\n/.test(command.slice(index + 2))) {
-+      const close = command.indexOf(`\n${next}@`, index + 2)
-+      if (close === -1) return
-+      index = close + 3
++    const here = SINGLE.has(next) ? SINGLE : DOUBLE.has(next) ? DOUBLE : undefined
++    if (char === "@" && here && /^[ \t]*\r?\n/.test(command.slice(index + 2))) {
++      const close = hereStringEnd(command, index + 2, here)
++      if (close === undefined) return
++      index = close
 +      continue
 +    }
-+    if (char === "'") {
-+      index = closing(command, index + 1, (at) => (command[at + 1] === "'" ? 2 : 0), "'")
++    if (SINGLE.has(char)) {
++      index = closing(command, index + 1, SINGLE)
 +      continue
 +    }
-+    if (char === '"') {
-+      index = closing(command, index + 1, (at) => (command[at + 1] === '"' ? 2 : 0), '"')
++    if (DOUBLE.has(char)) {
++      index = closing(command, index + 1, DOUBLE)
 +      continue
 +    }
 +    if (char === "`") {
@@ -345,7 +310,7 @@ index 0000000..fe571a6
 +      index = close + 2
 +      continue
 +    }
-+    if ((char === "#" && tokenStart) || (command.startsWith("--%", index) && tokenStart)) {
++    if (char === "#" && tokenStart) {
 +      const end = command.indexOf("\n", index)
 +      if (end === -1) return
 +      index = end + 1
@@ -357,28 +322,37 @@ index 0000000..fe571a6
 +  return
 +}
 +
-+// The index after the quote that closes a string starting at `start`. `doubled` says how far a doubled quote skips; in
-+// a double-quoted string a backtick also escapes the next character.
-+function closing(command: string, start: number, doubled: (at: number) => number, quote: string) {
++// The index after the quote that closes a string starting at `start`. Two quotes of its kind in a row are one quote
++// inside the string, and in a double-quoted string a backtick escapes the next character.
++function closing(command: string, start: number, quotes: ReadonlySet<string>) {
 +  let index = start
 +  while (index < command.length) {
-+    const char = command[index]
-+    if (quote === '"' && char === "`") {
++    const char = command[index]!
++    if (quotes === DOUBLE && char === "`") {
 +      index += 2
 +      continue
 +    }
-+    if (char === quote) {
-+      const skip = doubled(index)
-+      if (skip === 0) return index + 1
-+      index += skip
-+      continue
++    if (quotes.has(char)) {
++      if (quotes.has(command[index + 1] ?? "")) {
++        index += 2
++        continue
++      }
++      return index + 1
 +    }
 +    index += 1
 +  }
 +  return index
 +}
++
++// The index after the `'@` or `"@` that closes a here-string at the start of a line, or undefined when none does.
++function hereStringEnd(command: string, start: number, quotes: ReadonlySet<string>) {
++  for (let index = command.indexOf("\n", start); index !== -1; index = command.indexOf("\n", index + 1)) {
++    if (quotes.has(command[index + 1] ?? "") && command[index + 2] === "@") return index + 3
++  }
++  return
++}
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index cc22490..57982bf 100644
+index 01babd4..c69198e 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
 @@ -25,6 +25,7 @@ import { ShellPermissions } from "../../shell/permissions.js"
@@ -531,7 +505,7 @@ index b2fa215..5e48626 100644
    Effect.gen(function* () {
      const generate = yield* Generate.Service
 diff --git a/packages/core/test/instructions/builtins.test.ts b/packages/core/test/instructions/builtins.test.ts
-index 005abe4..d96b2c0 100644
+index 005abe4..a84a750 100644
 --- a/packages/core/test/instructions/builtins.test.ts
 +++ b/packages/core/test/instructions/builtins.test.ts
 @@ -17,6 +17,10 @@ const projectDirectory = AbsolutePath.make(FSUtil.resolve("/repo"))
@@ -545,21 +519,20 @@ index 005abe4..d96b2c0 100644
  const locationLayer = Layer.succeed(
    Location.Service,
    Location.Service.of(
-@@ -50,6 +54,8 @@ describe("InstructionBuiltIns", () => {
+@@ -50,6 +54,7 @@ describe("InstructionBuiltIns", () => {
            `  Workspace root folder: ${projectDirectory}`,
            "  Is directory a git repo: yes",
            `  Platform: ${process.platform}`,
 +          "  Installed programs: git, rg",
-+          "  Not installed: python, node, npm, bun, gh, docker, go, dotnet. Do not try them. If a task needs one, tell the user.",
            `  Prefer ${temporary} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
            "</env>",
          ].join("\n"),
 diff --git a/packages/core/test/solucode-liviano.test.ts b/packages/core/test/solucode-liviano.test.ts
 new file mode 100644
-index 0000000..ce70de6
+index 0000000..e78194d
 --- /dev/null
 +++ b/packages/core/test/solucode-liviano.test.ts
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,171 @@
 +import { describe, expect, test } from "bun:test"
 +import { Shell } from "@opencode/schema/shell"
 +import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
@@ -576,6 +549,9 @@ index 0000000..ce70de6
 +    ["'it''s' && git log", "&&"],
 +    ["echo a#b && git log", "&&"],
 +    ["Get-Date\ngit status && git diff", "&&"],
++    // Windows PowerShell 5.1 rejects these too: --% does not hide the operator, and a typographic quote closes.
++    ["cmd /c --% dir && echo hi", "&&"],
++    ["Write-Output “a” && Write-Output c", "&&"],
 +  ])("finds the operator in %p", (command, operator) => {
 +    expect(WindowsPowerShell.chainOperator(command)).toBe(operator as "&&" | "||")
 +  })
@@ -587,7 +563,11 @@ index 0000000..ce70de6
 +    'Write-Output "a ""&&"" b"',
 +    "git log # a && b",
 +    "<# a && b #> Get-Date",
-+    "cmd /c --% dir && echo hi",
++    // Typographic quotes are quotes, and # after a closing quote starts a comment: 5.1 runs all of these.
++    "git commit -m “a && b”",
++    "Write-Output ‘a && b’",
++    "Write-Output 'a'#b && Write-Output c",
++    'Write-Output "a"# x || y',
 +    "$t = @'\nit's && fine\n'@\nWrite-Output $t",
 +    '$t = @"\nsay "hi" || bye\n"@',
 +    "Get-ChildItem | Select-Object -First 5; git status",
@@ -645,14 +625,19 @@ index 0000000..ce70de6
 +    ["Select-String -Path *.ts -Pattern missing", "powershell", 0],
 +    ["Get-ChildItem -Recurse -Filter *.cfg 2>$null | Select-Object -First 5", "powershell", 0],
 +    ["findstr /s missing *.txt", "powershell", 1],
-+    ["C:/Windows/System32/where.exe missing", "powershell", 1],
++    ["where.exe missing", "powershell", 1],
++    ["Get-ChildItem | where Name -like '*.cfg'", "powershell", 0],
 +    ["rg missing src", "bash", 1],
 +    ["grep -r missing . 2>/dev/null | head -5", "bash", 1],
 +    ["find . -name '*.missing'", "bash", 0],
-+  ])("says %p found no match", (command, shell, exit) => {
++    ["ls empty", "bash", 0],
++  ])("says what %p printing nothing means", (command, shell, exit) => {
 +    const output = ShellResult.output(result(command, shell, exit)).output
 +    expect(output).toBe(`(no output)\n\n${ShellResult.NO_MATCH}`)
-+    expect(output).toContain("nothing matched")
++    expect(output).toContain("For a search or a file test this means no match.")
++    // A listing that prints nothing is an empty folder, not something that was not found.
++    expect(output).toContain("For a listing, the folder is empty.")
++    expect(output).not.toContain("not found")
 +  })
 +
 +  test.each([
@@ -661,6 +646,15 @@ index 0000000..ce70de6
 +    ["git status --porcelain", "bash", 0],
 +    ["npm test", "powershell", 1],
 +    ["grep missing file", "bash", 2],
++    // In PowerShell `where` is Where-Object, a filter.
++    ["where node", "powershell", 0],
++    // find that deletes, runs or writes is not a search.
++    ["find . -name '*.tmp' -delete", "bash", 0],
++    ["find . -name x -exec rm {} +", "bash", 0],
++    ["find . -name x -ok rm {} +", "bash", 0],
++    ["find . -fprint list.txt", "bash", 0],
++    // Reading a file only reads: an empty file is not an empty search.
++    ["Get-Content notes.txt", "powershell", 0],
 +  ])("leaves %p as it was", (command, shell, exit) => {
 +    expect(ShellResult.output(result(command, shell, exit)).output).toBe("(no output)")
 +  })
@@ -692,15 +686,14 @@ index 0000000..ce70de6
 +    ])
 +  })
 +
-+  test("names what is there and what is not, and says not to try the missing ones", () => {
++  test("names only the programs found", () => {
 +    const programs = InstructionBuiltIns.PROGRAMS.map((name) => ({
 +      name,
 +      found: ["git", "node", "npm"].includes(name),
 +    }))
-+    expect(InstructionBuiltIns.installedPrograms(programs)).toEqual([
-+      "  Installed programs: git, node, npm",
-+      "  Not installed: rg, python, bun, gh, docker, go, dotnet. Do not try them. If a task needs one, tell the user.",
-+    ])
++    // The probe reads the service's PATH, which may lack what the user's terminal has: a missing one is not stated.
++    expect(InstructionBuiltIns.installedPrograms(programs)).toEqual(["  Installed programs: git, node, npm"])
++    expect(InstructionBuiltIns.installedPrograms(programs.map((program) => ({ ...program, found: false })))).toEqual([])
 +    expect(InstructionBuiltIns.installedPrograms(undefined)).toEqual([])
 +  })
 +
@@ -712,10 +705,10 @@ index 0000000..ce70de6
 +  })
 +})
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index 70bcd86..d6f8647 100644
+index fbed626..ac22031 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
-@@ -664,6 +664,43 @@ describe("ShellTool scanner permissions", () => {
+@@ -668,6 +668,43 @@ describe("ShellTool scanner permissions", () => {
      ))
  })
  
@@ -759,7 +752,7 @@ index 70bcd86..d6f8647 100644
  describe("ShellTool conditional process substitution", () => {
    const test = isWindows || !Bun.which("bash") ? permissionIt.live.skip : permissionIt.live
    test("a nested deny prevents the substitution from running", () =>
-@@ -1189,9 +1226,9 @@ describe("ShellTool", () => {
+@@ -1193,9 +1230,9 @@ describe("ShellTool", () => {
      () =>
        withTempDir((tmp) => {
          reset()
