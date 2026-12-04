@@ -25,7 +25,7 @@ index 56fe6f0..85cf7b6 100755
  }).pipe(
    Effect.catchCause((cause) =>
 diff --git a/packages/cli/test/solucode-updater.test.ts b/packages/cli/test/solucode-updater.test.ts
-index 063df21..9e1e5d2 100644
+index 0ba21f7..790d517 100644
 --- a/packages/cli/test/solucode-updater.test.ts
 +++ b/packages/cli/test/solucode-updater.test.ts
 @@ -115,7 +115,7 @@ test.skipIf(process.platform !== "win32")(
@@ -37,7 +37,7 @@ index 063df21..9e1e5d2 100644
        const build = await Bun.build({
          entrypoints: [script],
          target: "bun",
-@@ -333,7 +333,7 @@ test.skipIf(process.platform !== "win32")(
+@@ -356,7 +356,7 @@ test.skipIf(process.platform !== "win32")(
      const script = path.join(root, "alive.ts")
      await fs.writeFile(
        script,
