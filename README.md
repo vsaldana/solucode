@@ -270,8 +270,8 @@ de ella por quien agotó el suyo. Antes la bolsa abría a las 15:00. Desde `.18`
 - Con cupo dice "Cupo Claude hoy: 65%". Bajo 1% dice "menos de 1%".
 - Tomando de la bolsa dice "Cupo Claude: usando la bolsa del día".
 - Agotado dice "Cupo Claude: sigue con Liviano hasta mañana" y nunca 0%, porque sigue respondiendo. Si el router
-  renueva otro día, dice "hasta el DD-MM". Antes de las 19:00 la bolsa puede volver a recibir, y el renglón
-  pasa a "usando la bolsa del día" en la consulta siguiente o a los 2 minutos.
+  renueva otro día, dice "hasta el DD-MM". Antes de las 19:00 la bolsa puede volver a recibir, y con la
+  consulta siguiente el renglón pasa a "usando la bolsa del día".
 - Si no hay espacio usa la forma corta, como "Claude: 65%". Si tampoco cabe, no va. Nunca le quita espacio al agente,
   a YOLO ni al nombre del modelo.
 - Ocupa una línea que ya existía. Aparecer, cambiar o irse no mueve el texto, también con la lectura estable.
