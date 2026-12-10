@@ -22,10 +22,10 @@ index cd8a530..2c9e142 100644
        : undefined
    const metadata = toolDisplayMetadata(part.state)
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index a0c6eaa..47c9ae2 100644
+index be60e3e..8463cbf 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
-@@ -88,6 +88,7 @@ import { deduplicateVisibleImages } from "../../prompt/attachment"
+@@ -89,6 +89,7 @@ import { deduplicateVisibleImages } from "../../prompt/attachment"
  import { useEpilogue } from "../../context/epilogue"
  import { normalizePath } from "../../util/path"
  import { PermissionPrompt } from "./permission"
@@ -33,7 +33,7 @@ index a0c6eaa..47c9ae2 100644
  import { FormPrompt } from "./form"
  import { DialogExportOptions } from "../../ui/dialog-export-options"
  import { DialogExportResult } from "../../ui/dialog-export-result"
-@@ -317,12 +318,42 @@ export function Session(props: {
+@@ -318,12 +319,42 @@ export function Session(props: {
    const sessionTabs = useSessionTabs()
    const [awayFromBottom, setAwayFromBottom] = createSignal(false)
    const [latestHovered, setLatestHovered] = createSignal(false)
@@ -76,7 +76,7 @@ index a0c6eaa..47c9ae2 100644
      ensureAllRowsPending?.splice(0)
      prependHistory.cancel()
      firstJump()?.()
-@@ -337,6 +368,7 @@ export function Session(props: {
+@@ -338,6 +369,7 @@ export function Session(props: {
        (_, previous) => {
          if (!previous) return
          clearMessageNavigation()
@@ -84,7 +84,7 @@ index a0c6eaa..47c9ae2 100644
          if (scroll && !scroll.isDestroyed) updateAwayFromBottom()
        },
      ),
-@@ -450,6 +482,21 @@ export function Session(props: {
+@@ -451,6 +483,21 @@ export function Session(props: {
    )
    const visibleEnd = createMemo(() => Math.max(hidden(), Math.min(visibleRowsEnd() ?? rows.length, rows.length)))
    const visibleRows = createMemo(() => rows.slice(hidden(), visibleEnd()))
@@ -106,7 +106,7 @@ index a0c6eaa..47c9ae2 100644
    const prependHistory = createHistoryPrepend({
      sessionID: () => route.sessionID,
      more: (id) => data.session.message.more(id),
-@@ -549,7 +596,21 @@ export function Session(props: {
+@@ -550,7 +597,21 @@ export function Session(props: {
    }
    function updateAwayFromBottom() {
      const preserveWindow = revealingOlderRows || revealingNewerRows || !!ensureAllRowsPending || !!firstJump()
@@ -129,7 +129,7 @@ index a0c6eaa..47c9ae2 100644
      if (awayTimer) clearTimeout(awayTimer)
      awayTimer = setTimeout(() => {
        awayTimer = undefined
-@@ -557,7 +618,8 @@ export function Session(props: {
+@@ -558,7 +619,8 @@ export function Session(props: {
        const away = preserveWindow || isAwayFromBottom()
        setAwayFromBottom(away)
        if (!away) {
@@ -139,7 +139,7 @@ index a0c6eaa..47c9ae2 100644
          scroll.stickyScroll = true
        }
        saveScrollAnchor()
-@@ -864,7 +926,16 @@ export function Session(props: {
+@@ -865,7 +927,16 @@ export function Session(props: {
          footerHints={[{ title: "steer", label: "enter", group: "primary" }]}
        />
      ))
@@ -157,7 +157,7 @@ index a0c6eaa..47c9ae2 100644
      scroll.stickyScroll = false
      setNavigationMessage(messageID)
      updateAwayFromBottom()
-@@ -1020,6 +1091,7 @@ export function Session(props: {
+@@ -1021,6 +1092,7 @@ export function Session(props: {
  
    function toBottom() {
      clearMessageNavigation()
@@ -165,7 +165,7 @@ index a0c6eaa..47c9ae2 100644
      ensureAllRowsPending = undefined
      if (awayTimer) clearTimeout(awayTimer)
      awayTimer = undefined
-@@ -1622,6 +1694,7 @@ export function Session(props: {
+@@ -1624,6 +1696,7 @@ export function Session(props: {
          anchors,
          groupExpanded,
          setGroupExpanded: (id, expanded, anchor) => {
@@ -173,7 +173,7 @@ index a0c6eaa..47c9ae2 100644
            // A group that ends the transcript would open off screen while the reader follows the bottom.
            const last = rows.findLast((row) => row.type !== "assistant-footer" && row.type !== "turn-usage")
            const ending = last?.type === "group" && groupID(last, 0) === id
-@@ -1685,6 +1758,8 @@ export function Session(props: {
+@@ -1687,6 +1760,8 @@ export function Session(props: {
                  ref={(r) => {
                    scroll = r
                    props.scrollRef?.(r)
@@ -182,7 +182,7 @@ index a0c6eaa..47c9ae2 100644
                    scroll.verticalScrollBar.on("change", updateAwayFromBottom)
                    scroll.content.on("resize", contentResized)
                  }}
-@@ -1751,82 +1826,90 @@ export function Session(props: {
+@@ -1753,82 +1828,90 @@ export function Session(props: {
                  </box>
                </Show>
              </box>

@@ -71,7 +71,7 @@ index 2849cf5..56fe6f0 100755
    Effect.catchCause((cause) =>
      Effect.logError("cli process failed", {
 diff --git a/packages/cli/src/server-process.ts b/packages/cli/src/server-process.ts
-index 883a4d1..e8c8c9a 100644
+index 131b23f..df38c6a 100644
 --- a/packages/cli/src/server-process.ts
 +++ b/packages/cli/src/server-process.ts
 @@ -19,6 +19,7 @@ import { ServiceRegistration } from "./services/service-registration"

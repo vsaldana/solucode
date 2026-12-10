@@ -35,7 +35,7 @@ index 0000000..9731079
 +  )
 +}
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
-index 821aba6..389d648 100644
+index b365e2c..e266b20 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
 @@ -10,6 +10,7 @@ import {
@@ -46,7 +46,7 @@ index 821aba6..389d648 100644
  import path from "path"
  import { useLocal } from "../../context/local"
  import { useTheme, useThemes } from "../../context/theme"
-@@ -74,6 +75,7 @@ import { PromptMetadataRow } from "./metadata"
+@@ -80,6 +81,7 @@ import { PromptMetadataRow } from "./metadata"
  import { limitLabel, useUsageLimits } from "../usage"
  import { createSuggestion, suggestionTurn } from "../../prompt/suggestion"
  import { PromptActivity, usePromptActivity } from "./activity"
@@ -54,7 +54,7 @@ index 821aba6..389d648 100644
  
  export type PromptProps = {
    sessionID?: string
-@@ -1755,6 +1757,16 @@ export function Prompt(props: PromptProps) {
+@@ -1775,6 +1777,16 @@ export function Prompt(props: PromptProps) {
      const branch = data.location.vcs.info(location)?.branch.current
      return branch ? `${directory}:${branch}` : directory
    })
@@ -71,7 +71,7 @@ index 821aba6..389d648 100644
    const [locationWidth, setLocationWidth] = createSignal(dimensions().width)
    const locationLabelDisplay = createMemo(() => {
      const label = locationLabel()
-@@ -1878,6 +1890,7 @@ export function Prompt(props: PromptProps) {
+@@ -1898,6 +1910,7 @@ export function Prompt(props: PromptProps) {
                  </Show>
                </box>
              </Show>

@@ -1,16 +1,17 @@
 diff --git a/packages/core/src/config/discovery.ts b/packages/core/src/config/discovery.ts
-index 2c96008..9fb9d80 100644
+index 6fb9531..7be94ab 100644
 --- a/packages/core/src/config/discovery.ts
 +++ b/packages/core/src/config/discovery.ts
-@@ -87,10 +87,14 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
-   )
-   const current = yield* fs.resolve(location.directory)
+@@ -89,12 +89,15 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
+   // The global config dir is also the server's base configuration location, so it reads its own nested
+   // project entries but never its ancestors'.
    const directories =
--    globalRoots.slice(0, configDirectories.length).includes(current) || options?.project === false
-+    globalRoots.slice(0, configDirectories.length).includes(current) ||
-+    (options?.project === false && options.global === false)
+-    options?.project === false
++    options?.project === false && options.global === false
        ? []
-       : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
+       : globalRoots.slice(0, configDirectories.length).includes(current)
+         ? [location.directory]
+         : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
 -  const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
 +  // SOLUCODE: con project en false, del repo entran solo las carpetas de skills. No entran opencode.json ni lo demás
 +  // de .opencode (agentes, comandos, plugins y configuración), que podrían sumar modelos o cambiar permisos.
@@ -19,7 +20,7 @@ index 2c96008..9fb9d80 100644
    const discovered = yield* Effect.forEach(
      directories,
      (directory) =>
-@@ -153,7 +157,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
+@@ -157,7 +160,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
      explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
      direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),
      project: yield* Effect.forEach(
@@ -28,7 +29,7 @@ index 2c96008..9fb9d80 100644
        (entry) =>
          entry.missing
            ? Effect.succeed({ path: entry.item, present: false })
-@@ -172,7 +176,10 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
+@@ -176,7 +179,10 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
      agents: [
        ...new Set([
          ...(globalEnabled ? [globalAgentsDirectory] : []),
@@ -95,10 +96,10 @@ index 62fa077..51fc691 100644
        expect(Permission.evaluate("read", ".env", explore?.permissions ?? []).effect).toBe("ask")
        expect(Permission.evaluate("read", ".env.local", explore?.permissions ?? []).effect).toBe("ask")
 diff --git a/packages/core/test/config/config.test.ts b/packages/core/test/config/config.test.ts
-index 4ffea39..da1f2cb 100644
+index de50248..54cf0d9 100644
 --- a/packages/core/test/config/config.test.ts
 +++ b/packages/core/test/config/config.test.ts
-@@ -700,7 +700,10 @@ describe("Config", () => {
+@@ -733,7 +733,10 @@ describe("Config", () => {
                const config = yield* Config.Service
                expect(Config.latest(yield* config.entries(), "shell")).toBe("global")
                const watcher = yield* Watcher.Test
@@ -232,10 +233,10 @@ index 4e32c77..3026811 100644
              { action: "read", resource: "*.env.*", effect: "ask" },
              { action: "read", resource: "*.env.example", effect: "allow" },
 diff --git a/packages/server/src/routes.ts b/packages/server/src/routes.ts
-index 2b1d077..01632fa 100644
+index c4d60d2..2deabf6 100644
 --- a/packages/server/src/routes.ts
 +++ b/packages/server/src/routes.ts
-@@ -203,7 +203,8 @@ function makeRoutes(
+@@ -208,7 +208,8 @@ function makeRoutes(
      ),
      InstructionDiscovery.node.replace(
        InstructionDiscovery.configured({
@@ -301,10 +302,10 @@ index b88bfdf..12be231 100644
      title: "Mode",
      category: "Tabs",
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
-index 389d648..296d166 100644
+index e266b20..b4268c0 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
-@@ -1361,6 +1361,7 @@ export function Prompt(props: PromptProps) {
+@@ -1381,6 +1381,7 @@ export function Prompt(props: PromptProps) {
        })
        if (newSessionID !== undefined) created.request.catch(() => args.restoreNewSessionID(newSessionID))
        sessionID = created.id
@@ -312,7 +313,7 @@ index 389d648..296d166 100644
        session = data.session.get(created.id)
        newSession = {
          gate: created.request.then(async (info) => {
-@@ -1993,7 +1994,7 @@ export function Prompt(props: PromptProps) {
+@@ -2013,7 +2014,7 @@ export function Prompt(props: PromptProps) {
                <PromptMetadataRow
                  mode={store.mode}
                  agent={agentLabel()}
@@ -322,7 +323,7 @@ index 389d648..296d166 100644
                  provider={promptDisplay().providerLabel}
                  variant={promptDisplay().variant}
 diff --git a/packages/tui/src/component/prompt/metadata.tsx b/packages/tui/src/component/prompt/metadata.tsx
-index 34bb640..7a7a479 100644
+index 2ca7b6a..fb230c7 100644
 --- a/packages/tui/src/component/prompt/metadata.tsx
 +++ b/packages/tui/src/component/prompt/metadata.tsx
 @@ -60,7 +60,9 @@ export function PromptMetadataRow(props: {
@@ -336,7 +337,7 @@ index 34bb640..7a7a479 100644
          </Show>
          <Show when={props.mode === "normal" && layout().model}>
            <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0}>
-@@ -183,7 +185,7 @@ function promptMetadataLayout(input: {
+@@ -182,7 +184,7 @@ function promptMetadataLayout(input: {
  function text(input: Layout) {
    return [
      ...(input.agent ? [input.agent] : []),
@@ -423,10 +424,10 @@ index 6d7462c..e6bc500 100644
      }
    },
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index 0e6cc69..a0c6eaa 100644
+index a914edb..be60e3e 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
-@@ -213,7 +213,9 @@ export function Session(props: {
+@@ -214,7 +214,9 @@ export function Session(props: {
      )
    })
    const promptedPermissions = createMemo(() =>
@@ -437,7 +438,7 @@ index 0e6cc69..a0c6eaa 100644
    )
    // The shown request stays until it is answered, so a newer one can't take its place under the cursor.
    const promptedPermission = createMemo((previous?: PermissionRequest) => {
-@@ -280,7 +282,7 @@ export function Session(props: {
+@@ -281,7 +283,7 @@ export function Session(props: {
    const client = useClient()
    const autoApproved = new Set<string>()
    createEffect(() => {
@@ -446,7 +447,7 @@ index 0e6cc69..a0c6eaa 100644
      permissions().forEach((request) => {
        if (request.metadata?.required === true || autoApproved.has(request.id)) return
        autoApproved.add(request.id)
-@@ -2984,7 +2986,7 @@ function useToolPermission(part: () => SessionMessageAssistantTool | undefined)
+@@ -2989,7 +2991,7 @@ function useToolPermission(part: () => SessionMessageAssistantTool | undefined)
    return createMemo(() => {
      const request = data.session.permission
        .list(ctx.sessionID)
