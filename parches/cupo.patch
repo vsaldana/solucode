@@ -1,6 +1,6 @@
 diff --git a/packages/tui/src/component/cupo-client.ts b/packages/tui/src/component/cupo-client.ts
 new file mode 100644
-index 0000000..c875252
+index 0000000..455cfe8
 --- /dev/null
 +++ b/packages/tui/src/component/cupo-client.ts
 @@ -0,0 +1,185 @@
@@ -65,7 +65,7 @@ index 0000000..c875252
 + */
 +export function quotaLabels(quota: ClaudeQuota | undefined): string[] | undefined {
 +  if (!quota) return undefined
-+  if (quota.fallback) return [`Cupo: sigue con Liviano${until(quota)}`, `Cupo: Liviano${until(quota)}`]
++  if (quota.fallback) return [`Cupo: sigue con Rápido${until(quota)}`, `Cupo: Rápido${until(quota)}`]
 +  if (quota.pool) return ["Cupo: usando la bolsa del día", "Cupo: bolsa del día"]
 +  const percent = quota.remaining < 1 ? "menos de 1%" : `${Math.floor(quota.remaining)}%`
 +  return [`Cupo hoy: ${percent}`, `Cupo: ${percent}`]
@@ -219,7 +219,7 @@ index b4268c0..660e60c 100644
                  highlight={highlight()}
                  agentAlpha={agentMetaAlpha()}
 diff --git a/packages/tui/src/component/prompt/metadata.tsx b/packages/tui/src/component/prompt/metadata.tsx
-index fb230c7..29cfd15 100644
+index fb230c7..0f11464 100644
 --- a/packages/tui/src/component/prompt/metadata.tsx
 +++ b/packages/tui/src/component/prompt/metadata.tsx
 @@ -16,6 +16,8 @@ export function PromptMetadataRow(props: {
@@ -231,13 +231,27 @@ index fb230c7..29cfd15 100644
    muted: boolean
    highlight: RGBA
    agentAlpha: number
-@@ -40,6 +42,13 @@ export function PromptMetadataRow(props: {
+@@ -26,10 +28,12 @@ export function PromptMetadataRow(props: {
+   const dimensions = useTerminalDimensions()
+   // The row's own width once laid out: beside the session tabs the prompt is narrower than the terminal.
+   const [measured, setMeasured] = createSignal<number>()
++  const width = () => measured() ?? Math.max(0, dimensions().width - (dimensions().width < 44 ? 9 : 13))
+   const layout = createMemo(() => {
+     if (props.mode === "shell") return { agent: props.agent ?? "Shell", model: "" }
+     return promptMetadataLayout({
+-      width: measured() ?? Math.max(0, dimensions().width - (dimensions().width < 44 ? 9 : 13)),
++      // SOLUCODE: the quota's shortest form keeps its place; the rest of the row makes room for it.
++      width: Math.max(0, width() - quotaReserve(props.quota)),
+       terminalWidth: dimensions().width,
+       agent: props.agent ?? "",
+       auto: props.auto,
+@@ -40,6 +44,13 @@ export function PromptMetadataRow(props: {
        limit: props.limit?.text,
      })
    })
 +  const quota = createMemo(() =>
 +    promptQuota({
-+      width: measured() ?? Math.max(0, dimensions().width - (dimensions().width < 44 ? 9 : 13)),
++      width: width(),
 +      used: stringWidth(text(layout())),
 +      forms: props.quota,
 +    }),
@@ -245,7 +259,7 @@ index fb230c7..29cfd15 100644
  
    return (
      <box
-@@ -128,10 +137,32 @@ export function PromptMetadataRow(props: {
+@@ -128,10 +139,39 @@ export function PromptMetadataRow(props: {
            </box>
          </Show>
        </Show>
@@ -261,11 +275,18 @@ index fb230c7..29cfd15 100644
  }
  
 +/**
-+ * SOLUCODE: la forma más larga del cupo que cabe al final del renglón sin quitarle espacio al agente, a YOLO ni al
-+ * modelo. Si ninguna cabe, no va. Es una línea fija: aparecer, cambiar o irse no mueve el texto.
++ * SOLUCODE: la forma más larga del cupo que cabe al final del renglón. La más corta siempre cabe: el renglón le
++ * reserva su lugar (quotaReserve) y, para dárselo, primero deja de mostrar el proveedor, después YOLO y al final
++ * acorta el modelo. Solo en una terminal donde ni eso alcanza, el cupo no va.
 + */
 +export function promptQuota(input: { width: number; used: number; forms?: readonly string[] }) {
 +  return input.forms?.find((form) => input.used + QUOTA_GAP + stringWidth(form) <= input.width)
++}
++
++/** SOLUCODE: el espacio que el renglón deja para la forma más corta del cupo, con su separación. */
++export function quotaReserve(forms?: readonly string[]) {
++  if (!forms?.length) return 0
++  return QUOTA_GAP + Math.min(...forms.map((form) => stringWidth(form)))
 +}
 +
 +const QUOTA_GAP = 3
@@ -278,6 +299,15 @@ index fb230c7..29cfd15 100644
  function fade(color: RGBA, alpha: number) {
    return RGBA.fromValues(color.r, color.g, color.b, color.a * alpha)
  }
+@@ -163,6 +203,8 @@ function promptMetadataLayout(input: {
+   const selection = { variant: input.variant, speed: input.speed, limit }
+   const candidates: Layout[] = [
+     { agent, auto: input.auto, model: input.model, provider, ...selection },
++    // SOLUCODE: the provider goes before YOLO, which says how the session runs.
++    { agent, auto: input.auto, model: input.model, ...selection },
+     { agent, model: input.model, provider, ...selection },
+     { agent, model: input.model, ...selection },
+   ]
 diff --git a/packages/tui/src/feature-plugins/system/cupo.ts b/packages/tui/src/feature-plugins/system/cupo.ts
 new file mode 100644
 index 0000000..1ed580c
@@ -318,10 +348,10 @@ index 5b09ab1..689510b 100644
    Merman,
 diff --git a/packages/tui/test/cupo.test.ts b/packages/tui/test/cupo.test.ts
 new file mode 100644
-index 0000000..9512f8c
+index 0000000..b05250f
 --- /dev/null
 +++ b/packages/tui/test/cupo.test.ts
-@@ -0,0 +1,468 @@
+@@ -0,0 +1,477 @@
 +import { describe, expect, test } from "bun:test"
 +import {
 +  claudeQuota,
@@ -334,7 +364,7 @@ index 0000000..9512f8c
 +  startClaudeQuota,
 +  type ClaudeQuota,
 +} from "../src/component/cupo-client"
-+import { promptQuota } from "../src/component/prompt/metadata"
++import { promptQuota, quotaReserve } from "../src/component/prompt/metadata"
 +import { createAppFixture } from "./fixture/app"
 +import { directory, json } from "./fixture/tui-client"
 +
@@ -399,7 +429,7 @@ index 0000000..9512f8c
 +const settle = () => Bun.sleep(5)
 +
 +describe("SOLUCODE cupo de Claude: el texto", () => {
-+  test("dice cuánto queda, cuándo usa la bolsa y que sigue con Liviano al agotarse", () => {
++  test("dice cuánto queda, cuándo usa la bolsa y que sigue con Rápido al agotarse", () => {
 +    expect(label()).toEqual(["Cupo hoy: 65%", "Cupo: 65%"])
 +    expect(label({ restante_pct: 64.9 })?.[0]).toBe("Cupo hoy: 64%")
 +    expect(label({ restante_pct: 100 })?.[0]).toBe("Cupo hoy: 100%")
@@ -410,17 +440,17 @@ index 0000000..9512f8c
 +      "Cupo: bolsa del día",
 +    ])
 +    expect(label({ restante_pct: 0, en_respaldo: true, bolsa_tomada_usd: 5 })).toEqual([
-+      "Cupo: sigue con Liviano hasta mañana",
-+      "Cupo: Liviano hasta mañana",
++      "Cupo: sigue con Rápido hasta mañana",
++      "Cupo: Rápido hasta mañana",
 +    ])
 +    expect(label({ en_respaldo: true, dia: "2026-12-31", renueva: "2027-01-01" })?.[0]).toBe(
-+      "Cupo: sigue con Liviano hasta mañana",
++      "Cupo: sigue con Rápido hasta mañana",
 +    )
 +    expect(label({ en_respaldo: true, renueva: "2026-12-07" })?.[0]).toBe(
-+      "Cupo: sigue con Liviano hasta el 07-12",
++      "Cupo: sigue con Rápido hasta el 07-12",
 +    )
 +    expect(label({ en_respaldo: true, restante_pct: undefined, renueva: undefined })?.[0]).toBe(
-+      "Cupo: sigue con Liviano",
++      "Cupo: sigue con Rápido",
 +    )
 +  })
 +
@@ -428,7 +458,7 @@ index 0000000..9512f8c
 +    for (const over of [{ restante_pct: 0 }, { restante_pct: 0, bolsa_tomada_usd: 3 }, { restante_pct: -2 }])
 +      for (const text of label({ ...over, en_respaldo: true }) ?? []) {
 +        expect(text).not.toContain("0%")
-+        expect(text).toContain("Liviano")
++        expect(text).toContain("Rápido")
 +      }
 +  })
 +
@@ -438,6 +468,13 @@ index 0000000..9512f8c
 +    expect(promptQuota({ width: 36, used: 23, forms })).toBe("Cupo: 65%")
 +    expect(promptQuota({ width: 34, used: 23, forms })).toBeUndefined()
 +    expect(promptQuota({ width: 80, used: 23 })).toBeUndefined()
++  })
++
++  test("el renglón le reserva su lugar a la forma más corta", () => {
++    expect(quotaReserve(["Cupo hoy: 65%", "Cupo: 65%"])).toBe(12)
++    expect(quotaReserve(["Cupo: usando la bolsa del día", "Cupo: bolsa del día"])).toBe(22)
++    expect(quotaReserve([])).toBe(0)
++    expect(quotaReserve(undefined)).toBe(0)
 +  })
 +})
 +
@@ -746,9 +783,9 @@ index 0000000..9512f8c
 +
 +        body = uso(cupo({ restante_pct: 0, en_respaldo: true, gastado_usd: 10 }))
 +        for (let seq = 1; seq <= 3; seq++) setup.events.emit(ended(seq) as never)
-+        const out = await setup.waitForFrame((frame) => frame.includes("Cupo: sigue con Liviano hasta mañana"))
++        const out = await setup.waitForFrame((frame) => frame.includes("Cupo: sigue con Rápido hasta mañana"))
 +        expect(row(out, "Demo Model")).toBe(line)
-+        expect(row(out, "sigue con Liviano")).toBe(line)
++        expect(row(out, "sigue con Rápido")).toBe(line)
 +        expect(out).not.toContain("0%")
 +        expect(out.split("\n").length).toBe(first.split("\n").length)
 +
@@ -767,8 +804,10 @@ index 0000000..9512f8c
 +  test.each([
 +    [100, "Build · Demo Model Demo", "Cupo hoy: 65%"],
 +    [44, "Build · Demo Model Demo", "Cupo: 65%"],
-+    [26, "Demo Model", undefined],
-+  ] as const)("a %i columnas el cupo no le quita espacio al modelo", async (width, model, quota) => {
++    [30, "Demo Model", "Cupo: 65%"],
++    // Angosta: el modelo se acorta para que el cupo siga a la vista.
++    [26, "Demo Mod…", "Cupo: 65%"],
++  ] as const)("a %i columnas el cupo se ve y el modelo cabe", async (width, model, quota) => {
 +    await withRouter(
 +      () => uso(cupo()),
 +      async (router) => {
@@ -782,7 +821,7 @@ index 0000000..9512f8c
 +        const line = setup
 +          .captureCharFrame()
 +          .split("\n")
-+          .find((line) => line.includes("Demo Model"))
++          .find((line) => line.includes("Demo"))
 +        expect(line).toContain(model)
 +        expect(["Cupo hoy: 65%", "Cupo: 65%"].find((text) => line?.includes(text))).toBe(quota)
 +        if (!quota) expect(line).not.toContain("Cupo")

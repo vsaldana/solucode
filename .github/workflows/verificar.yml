@@ -45,7 +45,8 @@ jobs:
         run: |
           curl -fL --retry 3 https://github.com/vsaldana/solucode/releases/download/v2.4.2-solucode.2/solucode-windows-x64.zip -o previous.zip
           echo '9bd8ed8eb6c1510b3d172b9a7d91242160a84b18cf1c50178f3e605b067b6b57  previous.zip' | sha256sum --check
-          unzip -q previous.zip -d previous
+          # unzip no viene en la imagen de windows-latest: Python sí, y descomprime igual en los dos sistemas.
+          python -c "import zipfile; zipfile.ZipFile('previous.zip').extractall('previous')"
       # El primer arranque de powershell.exe y de la CLI en el runner de Windows tarda decenas de segundos, y la
       # primera prueba que los lanza vencía su plazo. Aquí ese arranque se paga fuera de las pruebas.
       - name: Calienta PowerShell y la CLI

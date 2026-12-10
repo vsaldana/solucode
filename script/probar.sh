@@ -42,6 +42,7 @@ fi
 # Modelo Liviano y caché por orden. No arman comandos de PowerShell, así que corren también en Windows.
 paso "core: Modelo Liviano, caché por orden y bloque de entorno" en core bun run script/test.ts \
   test/solucode-liviano.test.ts test/solucode-cache.test.ts test/instructions/builtins.test.ts
+paso "core: nombres de los modelos desde el router" en core bun run script/test.ts test/solucode-model-names.test.ts
 paso "core: requireSignature" en core bun run script/test.ts test/config/provider.test.ts -t "requireSignature"
 paso "core: instrucciones al cambiar de agente" en core bun run script/test.ts test/session-runner.test.ts -t "selected-agent skill instructions after an agent switch|keeps the sampled agent when selection changes during observation"
 paso "ai: puntos de caché" en ai bun test test/cache-policy.test.ts
