@@ -1,0 +1,200 @@
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index dce95bd..2f1762e 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -601,8 +601,8 @@ function App() {
+     }
+   })
+ 
+-  const copyOnSelectEnabled = () =>
+-    (config.data.terminal?.copy ?? (process.platform === "win32" ? "manual" : "select")) === "select"
++  // SOLUCODE: copiar al soltar el mouse viene encendido también en Windows, como en Claude Code.
++  const copyOnSelectEnabled = () => (config.data.terminal?.copy ?? "select") === "select"
+ 
+   // Selection copy/dismiss must precede both app bindings and the terminal pane's raw key forwarding.
+   const offSelectionKeys = keymap.intercept(
+diff --git a/packages/tui/src/component/devtools-bar.tsx b/packages/tui/src/component/devtools-bar.tsx
+index a80163e..c3be5bc 100644
+--- a/packages/tui/src/component/devtools-bar.tsx
++++ b/packages/tui/src/component/devtools-bar.tsx
+@@ -89,7 +89,7 @@ export function DevToolsBar() {
+       if (!panel() || keymap.mode.current() !== "base") return
+       if (event.name !== "escape" && !(event.ctrl && event.name === "c")) return
+       if (renderer.getSelection()?.getSelectedText()) {
+-        if ((config.data.terminal?.copy ?? (process.platform === "win32" ? "manual" : "select")) !== "select") return
++        if ((config.data.terminal?.copy ?? "select") !== "select") return
+         renderer.clearSelection()
+         event.preventDefault()
+         event.stopPropagation()
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 12be231..61851a2 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -355,7 +355,7 @@ export const settings: Setting[] = [
+     category: "Terminal",
+     path: ["terminal", "copy"],
+     description: "Whether selecting text copies it",
+-    default: process.platform === "win32" ? "manual" : "select",
++    default: "select",
+     values: ["manual", "select"],
+     keywords: ["selection", "clipboard"],
+   },
+diff --git a/packages/tui/src/ui/dialog.tsx b/packages/tui/src/ui/dialog.tsx
+index 57c6185..e3af030 100644
+--- a/packages/tui/src/ui/dialog.tsx
++++ b/packages/tui/src/ui/dialog.tsx
+@@ -516,8 +516,8 @@ export function DialogProvider(props: ParentProps) {
+   const toast = useToast()
+   const clipboard = useClipboard()
+   const config = useConfig()
+-  const copyOnSelectEnabled = () =>
+-    (config.data.terminal?.copy ?? (process.platform === "win32" ? "manual" : "select")) === "select"
++  // SOLUCODE: copiar al soltar el mouse viene encendido también en Windows.
++  const copyOnSelectEnabled = () => (config.data.terminal?.copy ?? "select") === "select"
+ 
+   return (
+     <ctx.Provider value={value}>
+diff --git a/packages/tui/src/util/selection.ts b/packages/tui/src/util/selection.ts
+index e0fa036..6fdab8b 100644
+--- a/packages/tui/src/util/selection.ts
++++ b/packages/tui/src/util/selection.ts
+@@ -1,4 +1,4 @@
+-import type { SelectionBehavior } from "@opentui/core"
++import { EmbeddedTerminalRenderable, type SelectionBehavior } from "@opentui/core"
+ import type { ClipboardService } from "../context/clipboard"
+ 
+ type Toast = {
+@@ -111,6 +111,19 @@ export function handleSelectionKey(
+ 
+   // Kitty can report a non-Latin key name with a Latin base-layout C.
+   if (event.ctrl && (event.name === "c" || event.baseCode === 99 || event.baseCode === 67)) {
++    // SOLUCODE: con la copia al seleccionar, Ctrl+C sobre una selección de la conversación la copia y la suelta. Sin
++    // esto seguía de largo y borraba el borrador o cerraba SOLUCODE. En el panel de terminal sigue llegando al proceso.
++    if (
++      copyOnSelect &&
++      !editing &&
++      !(renderer.currentFocusedRenderable instanceof EmbeddedTerminalRenderable) &&
++      copy(renderer, toast, clipboard)
++    ) {
++      renderer.clearSelection()
++      event.preventDefault()
++      event.stopPropagation()
++      return
++    }
+     if ((copyOnSelect && !editing) || !copy(renderer, toast, clipboard)) {
+       renderer.clearSelection()
+       return
+diff --git a/packages/tui/test/config-v2.test.tsx b/packages/tui/test/config-v2.test.tsx
+index 157d306..abcb82a 100644
+--- a/packages/tui/test/config-v2.test.tsx
++++ b/packages/tui/test/config-v2.test.tsx
+@@ -149,7 +149,7 @@ test("validates terminal copy behavior", () => {
+ 
+   const setting = settings.find((setting) => setting.path.join(".") === "terminal.copy")
+   expect(setting?.values).toEqual(["manual", "select"])
+-  expect(setting?.default).toBe(process.platform === "win32" ? "manual" : "select")
++  expect(setting?.default).toBe("select")
+ })
+ 
+ test("uses command IDs as keybind keys", () => {
+diff --git a/packages/tui/test/solucode-copiar-al-seleccionar.test.ts b/packages/tui/test/solucode-copiar-al-seleccionar.test.ts
+new file mode 100644
+index 0000000..12665a4
+--- /dev/null
++++ b/packages/tui/test/solucode-copiar-al-seleccionar.test.ts
+@@ -0,0 +1,76 @@
++import { expect, test } from "bun:test"
++import { EmbeddedTerminalRenderable, TextRenderable } from "@opentui/core"
++import { createTestRenderer, ManualClock } from "@opentui/core/testing"
++import { settings } from "../src/component/dialog-config"
++import type { ClipboardService } from "../src/context/clipboard"
++import { Selection } from "../src/util/selection"
++
++// SOLUCODE: copiar al soltar el mouse viene encendido en todos los sistemas, como en Claude Code. Con ese modo, Ctrl+C
++// sobre una selección de la conversación la copia y la suelta: no sigue de largo a borrar el borrador o cerrar SOLUCODE.
++
++async function screen(copyOnSelect: boolean) {
++  const app = await createTestRenderer({
++    width: 24,
++    height: 3,
++    exitOnCtrlC: false,
++    useKittyKeyboard: {},
++    clock: new ManualClock(),
++  })
++  const writes: string[] = []
++  const passed: string[] = []
++  const clipboard: ClipboardService = {
++    read: async () => undefined,
++    write: async (text) => void writes.push(text),
++  }
++  app.renderer.keyInput.on("keypress", (event) => {
++    Selection.handleSelectionKey(app.renderer, { show() {}, error() {} }, event, clipboard, copyOnSelect)
++    if (!event.defaultPrevented) passed.push(event.name)
++  })
++  return { ...app, writes, passed }
++}
++
++test("la copia al seleccionar viene encendida en todos los sistemas", () => {
++  expect(settings.find((setting) => setting.path.join(".") === "terminal.copy")?.default).toBe("select")
++})
++
++test("con la copia al seleccionar, Ctrl+C copia el texto de la conversación, lo suelta y no sigue de largo", async () => {
++  const app = await screen(true)
++  try {
++    app.renderer.root.add(new TextRenderable(app.renderer, { content: "alpha beta gamma" }))
++    await app.renderOnce()
++    await app.mockMouse.drag(6, 0, 9, 0)
++    expect(app.renderer.getSelection()?.getSelectedText()).toBe("beta")
++
++    app.mockInput.pressCtrlC()
++    expect(app.writes).toEqual(["beta"])
++    expect(app.renderer.hasSelection).toBeFalse()
++    expect(app.passed).toEqual([])
++
++    // Sin selección, Ctrl+C vuelve a ser el de siempre.
++    app.mockInput.pressCtrlC()
++    expect(app.writes).toEqual(["beta"])
++    expect(app.passed).toEqual(["c"])
++  } finally {
++    app.renderer.destroy()
++  }
++})
++
++test("en el panel de terminal Ctrl+C sigue llegando al proceso", async () => {
++  const app = await screen(true)
++  try {
++    const terminal = new EmbeddedTerminalRenderable(app.renderer, { width: 24, height: 3 })
++    app.renderer.root.add(terminal)
++    terminal.write("alpha beta gamma")
++    terminal.focus()
++    await app.renderOnce()
++    await app.mockMouse.drag(6, 0, 9, 0)
++    expect(app.renderer.getSelection()?.getSelectedText()).toBe("beta")
++
++    app.mockInput.pressCtrlC()
++    expect(app.writes).toEqual([])
++    expect(app.renderer.hasSelection).toBeFalse()
++    expect(app.passed).toEqual(["c"])
++  } finally {
++    app.renderer.destroy()
++  }
++})
+diff --git a/packages/tui/test/util/selection-keys.test.ts b/packages/tui/test/util/selection-keys.test.ts
+index 35f8d84..3cafa8e 100644
+--- a/packages/tui/test/util/selection-keys.test.ts
++++ b/packages/tui/test/util/selection-keys.test.ts
+@@ -162,10 +162,12 @@ test("copy-on-select does not treat output selection as editor selection when an
+     expect(app.renderer.currentFocusedEditor === editor).toBeTrue()
+     expect(app.renderer.getSelection()?.getSelectedText()).toBe("beta")
+ 
++    // SOLUCODE: Ctrl+C copia la selección de la conversación y no llega al prompt, donde borraría el borrador.
+     app.mockInput.pressCtrlC()
+-    expect(app.writes).toEqual([])
+-    expect(forwarded).toEqual(["c"])
++    expect(app.writes).toEqual(["beta"])
++    expect(forwarded).toEqual([])
+     expect(app.renderer.hasSelection).toBeFalse()
++    expect(editor.plainText).toBe("draft")
+   } finally {
+     app.renderer.destroy()
+   }
