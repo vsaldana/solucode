@@ -1,0 +1,237 @@
+diff --git a/packages/core/src/plugin/internal.ts b/packages/core/src/plugin/internal.ts
+index 3a41144..dc35c56 100644
+--- a/packages/core/src/plugin/internal.ts
++++ b/packages/core/src/plugin/internal.ts
+@@ -23,6 +23,7 @@ import { ConfigInstructionPlugin } from "../config/plugin/instruction.js"
+ import { ConfigMcpPlugin } from "../config/plugin/mcp.js"
+ import { ConfigObservers } from "../config/plugin/observers.js"
+ import { ConfigProviderPlugin } from "../config/plugin/provider.js"
++import { SolucodeModelNames } from "../solucode-model-names.js"
+ import { ConfigPolicyPlugin } from "../config/plugin/policy.js"
+ import { ConfigReferencePlugin } from "../config/plugin/reference.js"
+ import { ConfigSessionSearchPlugin } from "../config/plugin/session-search.js"
+@@ -270,6 +271,8 @@ const post = [
+   ConfigSkillPlugin.Plugin,
+   McpSkillPlugin.Plugin,
+   ConfigProviderPlugin.Plugin,
++  // SOLUCODE: the router's names for its models, over the ones in the file.
++  SolucodeModelNames.Plugin,
+   // Run the dynamic npm SDK loader after SDK, instance, and external plugins register their `sdk` hooks.
+   DynamicProviderPlugin,
+   ConfigObservers.websearch,
+diff --git a/packages/core/src/solucode-model-names.ts b/packages/core/src/solucode-model-names.ts
+new file mode 100644
+index 0000000..c607391
+--- /dev/null
++++ b/packages/core/src/solucode-model-names.ts
+@@ -0,0 +1,83 @@
++export * as SolucodeModelNames from "./solucode-model-names.js"
++
++import { define } from "@opencode/plugin/effect/plugin"
++import { Effect } from "effect"
++
++const ROUTER = "https://router.conversus.digital"
++const PROVIDER = "router"
++const TIMEOUT_MS = 5_000
++const MAX_LENGTH = 60
++
++export interface Options {
++  readonly key?: string
++  readonly router?: string
++  readonly request?: typeof fetch
++  readonly timeoutMs?: number
++}
++
++/**
++ * SOLUCODE: the names the router gives its models (GET /api/v1/models, `display_name`). The installer writes the
++ * names into %ProgramData%\opencode\opencode.jsonc, which only an administrator can change, so a model the router
++ * renames would keep its old name on every machine until someone installed again. Only plain short names are taken.
++ */
++export function parse(body: unknown) {
++  const names = new Map<string, string>()
++  const data = typeof body === "object" && body !== null && "data" in body ? body.data : undefined
++  if (!Array.isArray(data)) return names
++  for (const item of data) {
++    if (typeof item !== "object" || item === null) continue
++    const id = "id" in item ? item.id : undefined
++    const name = "display_name" in item && typeof item.display_name === "string" ? item.display_name.trim() : ""
++    if (typeof id !== "string" || !id || !name || name.length > MAX_LENGTH || /[\p{Cc}]/u.test(name)) continue
++    names.set(id, name)
++  }
++  return names
++}
++
++/** The router's names, or none without a key or when the router does not answer in time. */
++export async function fetchNames(options: Options = {}) {
++  const key = (options.key ?? process.env.ROUTER_LLAVE ?? "").trim()
++  if (!key) return new Map<string, string>()
++  const router = (options.router ?? process.env.SOLUCODE_ROUTER_URL ?? ROUTER).replace(/\/+$/, "")
++  try {
++    const response = await (options.request ?? fetch)(`${router}/api/v1/models`, {
++      headers: { authorization: `Bearer ${key}` },
++      redirect: "error",
++      signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
++    })
++    if (!response.ok) return new Map<string, string>()
++    return parse(await response.json())
++  } catch {
++    return new Map<string, string>()
++  }
++}
++
++/**
++ * Registered after the config provider plugin, so the router's name replaces the one in the file. Only models the
++ * configuration already lists are renamed: the router adds none. Until the router answers, or without it, the name
++ * in the file stays.
++ */
++export const plugin = (options: Options = {}) =>
++  define({
++    id: "solucode.model-names",
++    effect: Effect.fn(function* (ctx) {
++      let names = new Map<string, string>()
++      yield* ctx.model.transform((models) => {
++        for (const [id, name] of names)
++          if (models.get(PROVIDER, id))
++            models.update(PROVIDER, id, (model) => {
++              model.name = name
++            })
++      })
++      yield* Effect.promise(() => fetchNames(options)).pipe(
++        Effect.flatMap((found) => {
++          if (found.size === 0) return Effect.void
++          names = found
++          return ctx.model.reload()
++        }),
++        Effect.forkScoped({ startImmediately: true }),
++      )
++    }),
++  })
++
++export const Plugin = plugin()
+diff --git a/packages/core/test/solucode-model-names.test.ts b/packages/core/test/solucode-model-names.test.ts
+new file mode 100644
+index 0000000..3b63dab
+--- /dev/null
++++ b/packages/core/test/solucode-model-names.test.ts
+@@ -0,0 +1,121 @@
++import { describe, expect, test } from "bun:test"
++import { Document, Info } from "@opencode/schema/config"
++import { Effect, Schema } from "effect"
++import { Config } from "@opencode/core/config"
++import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
++import { Model } from "@opencode/core/model"
++import { Plugin } from "@opencode/core/plugin"
++import { PluginHost } from "@opencode/core/plugin/host"
++import { Provider } from "@opencode/core/provider"
++import { SolucodeModelNames } from "@opencode/core/solucode-model-names"
++import { testEffect } from "./lib/effect"
++import { PluginTestLayer } from "./plugin/fixture"
++
++const it = testEffect(PluginTestLayer)
++const decode = Schema.decodeUnknownSync(Info)
++
++// The file as the installer left it on a machine before the light model was renamed.
++const file = new Document({
++  type: "document",
++  info: decode({
++    providers: {
++      router: {
++        package: "@opencode/ai/providers/anthropic-compatible",
++        settings: { baseURL: "https://router.test/api/v1", apiKey: "test" },
++        models: {
++          normal: { name: "Modelo Normal" },
++          pro: { name: "Modelo Pro" },
++          liviano: { name: "Modelo Liviano" },
++        },
++      },
++    },
++  }),
++})
++
++const routerBody = {
++  object: "list",
++  data: [
++    { id: "normal", display_name: "Modelo Normal" },
++    { id: "liviano", display_name: "Modelo Rápido" },
++    { id: "otro", display_name: "Uno que la configuración no lista" },
++  ],
++}
++
++const answering = (body: unknown, status = 200) => {
++  const asked: { url: string; authorization: string | null }[] = []
++  const request = (async (url: string | URL | Request, init?: RequestInit) => {
++    asked.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization") })
++    return Response.json(body, { status })
++  }) as unknown as typeof fetch
++  return { asked, request }
++}
++
++const start = Effect.fn(function* (options: SolucodeModelNames.Options) {
++  const plugin = yield* Plugin.Service
++  const host = yield* PluginHost.make(plugin, "test")
++  yield* ConfigProviderPlugin.Plugin.effect(host).pipe(Effect.provide(Config.testLayer([file])))
++  yield* SolucodeModelNames.plugin(options).effect(host)
++})
++
++const name = Effect.fn(function* (id: string) {
++  const models = yield* Model.Service
++  // The router answers in the background; give its reload a moment.
++  for (let i = 0; i < 50; i++) {
++    const model = yield* models.get(Provider.ID.make("router"), Model.ID.make(id))
++    if (model?.name !== "Modelo Liviano" || i === 49) return model?.name
++    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)))
++  }
++})
++
++describe("SolucodeModelNames", () => {
++  it.effect("renames the configured models with the router's names", () =>
++    Effect.gen(function* () {
++      const router = answering(routerBody)
++      yield* start({ key: "llave", router: "https://router.test/", request: router.request })
++      expect(yield* name("liviano")).toBe("Modelo Rápido")
++      expect(yield* name("normal")).toBe("Modelo Normal")
++      // The router does not name pro: the file's name stays.
++      expect(yield* name("pro")).toBe("Modelo Pro")
++      // The router adds no model the configuration does not list.
++      const models = yield* Model.Service
++      expect(yield* models.get(Provider.ID.make("router"), Model.ID.make("otro"))).toBeUndefined()
++      expect(router.asked).toEqual([{ url: "https://router.test/api/v1/models", authorization: "Bearer llave" }])
++    }),
++  )
++
++  it.effect("keeps the file's names when the router fails", () =>
++    Effect.gen(function* () {
++      const router = answering(routerBody, 401)
++      yield* start({ key: "llave", router: "https://router.test", request: router.request })
++      expect(yield* name("liviano")).toBe("Modelo Liviano")
++      expect(router.asked.length).toBe(1)
++    }),
++  )
++
++  it.effect("asks nothing without a key", () =>
++    Effect.gen(function* () {
++      const router = answering(routerBody)
++      yield* start({ key: " ", router: "https://router.test", request: router.request })
++      expect(yield* name("liviano")).toBe("Modelo Liviano")
++      expect(router.asked).toEqual([])
++    }),
++  )
++})
++
++describe("SolucodeModelNames.parse", () => {
++  test("takes only short plain names", () => {
++    const names = SolucodeModelNames.parse({
++      data: [
++        { id: "a", display_name: "  Modelo A  " },
++        { id: "b", display_name: "x".repeat(61) },
++        { id: "c", display_name: "con\u001b[31m color" },
++        { id: "d", display_name: "" },
++        { id: "", display_name: "Sin id" },
++        { id: "e", display_name: 5 },
++        null,
++      ],
++    })
++    expect([...names]).toEqual([["a", "Modelo A"]])
++    expect(SolucodeModelNames.parse({ error: "x" }).size).toBe(0)
++  })
++})
