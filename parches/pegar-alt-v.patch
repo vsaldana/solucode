@@ -1,0 +1,109 @@
+diff --git a/packages/tui/src/config/keybind.ts b/packages/tui/src/config/keybind.ts
+index 5f573a3..6ad1d2a 100644
+--- a/packages/tui/src/config/keybind.ts
++++ b/packages/tui/src/config/keybind.ts
+@@ -209,7 +209,9 @@ export const Definitions = {
+   "prompt.stash.list": keybind("none", "List stashed prompts"),
+ 
+   "prompt.clear": keybind("ctrl+c", "Clear input field"),
+-  "prompt.paste": keybind({ key: "ctrl+v", preventDefault: false }, "Paste from clipboard"),
++  // SOLUCODE: Alt+V también pega, como en Claude Code y Codex. En Windows la terminal se queda con Ctrl+V y, si en el
++  // portapapeles hay solo una imagen, no avisa: con Alt+V la tecla llega a SOLUCODE, que lee el portapapeles.
++  "prompt.paste": keybind([{ key: "ctrl+v", preventDefault: false }, "alt+v"], "Paste from clipboard"),
+   "input.submit": keybind("return", "Submit input"),
+   "input.newline": keybind("shift+return,ctrl+return,alt+return,ctrl+j", "Insert newline in input"),
+   "input.move.left": keybind("left,ctrl+b", "Move cursor left in input"),
+diff --git a/packages/tui/src/config/v1/keybind.ts b/packages/tui/src/config/v1/keybind.ts
+index a5cf170..85dc68d 100644
+--- a/packages/tui/src/config/v1/keybind.ts
++++ b/packages/tui/src/config/v1/keybind.ts
+@@ -172,7 +172,8 @@ export const Definitions = {
+   prompt_stash_list: keybind("none", "List stashed prompts"),
+ 
+   input_clear: keybind("ctrl+c", "Clear input field"),
+-  input_paste: keybind({ key: "ctrl+v", preventDefault: false }, "Paste from clipboard"),
++  // SOLUCODE: Alt+V también pega (ver "prompt.paste" en ../keybind.ts).
++  input_paste: keybind([{ key: "ctrl+v", preventDefault: false }, "alt+v"], "Paste from clipboard"),
+   input_submit: keybind("return", "Submit input"),
+   input_newline: keybind("shift+return,ctrl+return,alt+return,ctrl+j", "Insert newline in input"),
+   input_move_left: keybind("left,ctrl+b", "Move cursor left in input"),
+diff --git a/packages/tui/test/solucode-pegar-alt-v.test.tsx b/packages/tui/test/solucode-pegar-alt-v.test.tsx
+new file mode 100644
+index 0000000..fe4e4b0
+--- /dev/null
++++ b/packages/tui/test/solucode-pegar-alt-v.test.tsx
+@@ -0,0 +1,74 @@
++/** @jsxImportSource @opentui/solid */
++import type { TextareaRenderable } from "@opentui/core"
++import { testRender } from "@opentui/solid"
++import { expect, test } from "bun:test"
++import { ConfigProvider } from "../src/config"
++import { TuiKeybind } from "../src/config/keybind"
++import { Keymap } from "../src/context/keymap"
++import { createTuiResolvedConfig } from "./fixture/tui-runtime"
++
++// SOLUCODE: Alt+V pega desde el portapapeles, igual que Ctrl+V. La terminal de Windows se queda con Ctrl+V y no avisa
++// cuando en el portapapeles hay solo una imagen: Alt+V es la tecla que llega.
++
++async function prompt() {
++  const calls: string[] = []
++  let input!: TextareaRenderable
++  function Harness() {
++    // Como el prompt: el comando existe y la capa del cuadro de texto lo enlaza con las teclas de la configuración.
++    Keymap.createLayer(() => ({
++      commands: [
++        {
++          id: "prompt.paste",
++          run: (_input, event) => {
++            event?.preventDefault()
++            calls.push("paste")
++          },
++        },
++      ],
++    }))
++    Keymap.createLayer(() => ({ bindings: ["prompt.paste"] }))
++    return <textarea ref={(value: TextareaRenderable) => (input = value)} focused />
++  }
++  const app = await testRender(
++    () => (
++      <ConfigProvider config={createTuiResolvedConfig()}>
++        <Keymap.Provider>
++          <Harness />
++        </Keymap.Provider>
++      </ConfigProvider>
++    ),
++    { width: 40, height: 5, kittyKeyboard: true },
++  )
++  return { app, calls, text: () => input.plainText }
++}
++
++test("Alt+V pega y no escribe la v", async () => {
++  const { app, calls, text } = await prompt()
++  try {
++    app.mockInput.typeText("a")
++    app.mockInput.pressKey("v", { meta: true })
++    expect(calls).toEqual(["paste"])
++    expect(text()).toBe("a")
++  } finally {
++    app.renderer.destroy()
++  }
++})
++
++test("Ctrl+V sigue pegando y la v sola se escribe", async () => {
++  const { app, calls, text } = await prompt()
++  try {
++    app.mockInput.pressKey("v", { ctrl: true })
++    expect(calls).toEqual(["paste"])
++    app.mockInput.pressKey("v")
++    expect(calls).toEqual(["paste"])
++    expect(text()).toBe("v")
++  } finally {
++    app.renderer.destroy()
++  }
++})
++
++test("las dos teclas vienen de fábrica, en la configuración nueva y en la anterior", async () => {
++  const { Definitions } = await import("../src/config/v1/keybind")
++  for (const value of [TuiKeybind.Definitions["prompt.paste"].default, Definitions.input_paste.default])
++    expect(value).toEqual([{ key: "ctrl+v", preventDefault: false }, "alt+v"])
++})
