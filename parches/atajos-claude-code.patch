@@ -1,0 +1,136 @@
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index 660e60c..eb5d759 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -1019,9 +1019,15 @@ export function Prompt(props: PromptProps) {
+         title: "Stash prompt",
+         name: "prompt.stash",
+         category: "Prompt",
+-        enabled: !!store.prompt.text,
++        // SOLUCODE: con el prompt vacío devuelve el último borrador apartado, para que Ctrl+S sirva de ida y de vuelta.
++        enabled: !!store.prompt.text || stash.list().length > 0,
+         run: () => {
+-          if (!store.prompt.text) return
++          if (!store.prompt.text) {
++            const entry = stash.pop()
++            if (entry) restoreStash(entry.prompt)
++            dialog.clear()
++            return
++          }
+           stash.push({ prompt: { ...store.prompt, mode: store.mode } })
+           resetComposer()
+           setStore("mode", "normal")
+diff --git a/packages/tui/src/config/keybind.ts b/packages/tui/src/config/keybind.ts
+index 6ad1d2a..2fb98b5 100644
+--- a/packages/tui/src/config/keybind.ts
++++ b/packages/tui/src/config/keybind.ts
+@@ -165,7 +165,8 @@ export const Definitions = {
+   "model.dialog.provider": keybind("ctrl+a", "Open provider list from model dialog"),
+   "model.dialog.favorite": keybind("ctrl+f", "Toggle model favorite status"),
+   "model.dialog.usage": keybind("ctrl+u", "Open usage limits from model dialog"),
+-  "model.list": keybind("<leader>m", "List available models"),
++  // SOLUCODE: Alt+P abre la lista de modelos, como en Claude Code.
++  "model.list": keybind("<leader>m,alt+p", "List available models"),
+   "model.cycle_recent": keybind("f2", "Next recently used model"),
+   "model.cycle_recent_reverse": keybind("shift+f2", "Previous recently used model"),
+   "model.cycle_favorite": keybind("none", "Next favorite model"),
+@@ -204,7 +205,8 @@ export const Definitions = {
+   "prompt.editor_context.clear": keybind("none", "Clear editor context"),
+   "prompt.images.view": keybind("<leader>i", "View image attachments"),
+   "prompt.skills": keybind("none", "Open skill selector"),
+-  "prompt.stash": keybind("none", "Stash prompt"),
++  // SOLUCODE: Ctrl+S aparta el borrador y, con el prompt vacío, lo devuelve, como en Claude Code.
++  "prompt.stash": keybind("ctrl+s", "Stash prompt"),
+   "prompt.stash.pop": keybind("none", "Pop stashed prompt"),
+   "prompt.stash.list": keybind("none", "List stashed prompts"),
+ 
+diff --git a/packages/tui/test/solucode-atajos-claude-code.test.tsx b/packages/tui/test/solucode-atajos-claude-code.test.tsx
+new file mode 100644
+index 0000000..50bb096
+--- /dev/null
++++ b/packages/tui/test/solucode-atajos-claude-code.test.tsx
+@@ -0,0 +1,84 @@
++/** @jsxImportSource @opentui/solid */
++import { testRender } from "@opentui/solid"
++import { expect, test } from "bun:test"
++import { ConfigProvider } from "../src/config"
++import { TuiKeybind } from "../src/config/keybind"
++import { takeDraft } from "../src/component/prompt/draft-stash"
++import { Keymap } from "../src/context/keymap"
++import { createAppFixture } from "./fixture/app"
++import { tmpdir } from "./fixture/fixture"
++import { createTuiResolvedConfig } from "./fixture/tui-runtime"
++
++// SOLUCODE: las teclas de Claude Code para lo que SOLUCODE ya sabía hacer. Alt+P abre la lista de modelos y Ctrl+S
++// aparta el borrador y lo devuelve. Ctrl+G sigue yendo al primer mensaje: en Claude Code abre el editor externo, pero
++// en los equipos del equipo no hay $VISUAL ni $EDITOR y la tecla solo mostraría un error.
++
++test("las teclas vienen de fábrica", () => {
++  const key = (id: keyof typeof TuiKeybind.Definitions) => TuiKeybind.Definitions[id].default
++  expect(key("prompt.editor")).toBe("<leader>e")
++  expect(key("session.first")).toBe("ctrl+g,home,alt+home,kphome")
++  expect(key("model.list")).toBe("<leader>m,alt+p")
++  expect(key("prompt.stash")).toBe("ctrl+s")
++})
++
++test("Alt+P abre los modelos y Ctrl+G sigue yendo al primer mensaje", async () => {
++  const calls: string[] = []
++  const ids = ["prompt.editor", "session.first", "model.list"]
++  function Harness() {
++    Keymap.createLayer(() => ({
++      commands: ids.map((id) => ({
++        id,
++        run: (_input: string | undefined, event?: { preventDefault(): void }) => {
++          event?.preventDefault()
++          calls.push(id)
++        },
++      })),
++    }))
++    Keymap.createLayer(() => ({ bindings: ids }))
++    return <textarea focused />
++  }
++  const app = await testRender(
++    () => (
++      <ConfigProvider config={createTuiResolvedConfig()}>
++        <Keymap.Provider>
++          <Harness />
++        </Keymap.Provider>
++      </ConfigProvider>
++    ),
++    { width: 40, height: 5, kittyKeyboard: true },
++  )
++  try {
++    app.mockInput.pressKey("g", { ctrl: true })
++    expect(calls).toEqual(["session.first"])
++    app.mockInput.pressKey("p", { meta: true })
++    expect(calls).toEqual(["session.first", "model.list"])
++    expect(app.renderer.currentFocusedEditor?.plainText).toBe("")
++  } finally {
++    app.renderer.destroy()
++  }
++})
++
++// La primera prueba que abre la aplicación entera paga la carga de todos sus módulos.
++test("Ctrl+S aparta el borrador y, con el prompt vacío, lo devuelve", async () => {
++  await using state = await tmpdir()
++  takeDraft(undefined)
++  await using setup = await createAppFixture({ state: state.path })
++  await setup.ready
++  await setup.waitForFrame((frame) => frame.includes("commands"))
++  const text = () => setup.renderer.currentFocusedEditor?.plainText
++  await setup.mockInput.typeText("idea para despues")
++  await setup.waitForFrame((frame) => frame.includes("idea para despues"))
++
++  setup.mockInput.pressKey("s", { ctrl: true })
++  await setup.waitForFrame((frame) => !frame.includes("idea para despues"))
++  expect(text()).toBe("")
++
++  setup.mockInput.pressKey("s", { ctrl: true })
++  await setup.waitForFrame((frame) => frame.includes("idea para despues"))
++  expect(text()).toBe("idea para despues")
++
++  // Ya no queda nada apartado: otro Ctrl+S aparta de nuevo, no trae un borrador viejo.
++  setup.mockInput.pressKey("s", { ctrl: true })
++  await setup.waitForFrame((frame) => !frame.includes("idea para despues"))
++  expect(text()).toBe("")
++}, 120_000)
