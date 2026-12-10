@@ -1,5 +1,5 @@
 diff --git a/packages/ai/src/cache-policy.ts b/packages/ai/src/cache-policy.ts
-index 21e4627..b33c726 100644
+index 635778f..49a18f4 100644
 --- a/packages/ai/src/cache-policy.ts
 +++ b/packages/ai/src/cache-policy.ts
 @@ -10,6 +10,13 @@
@@ -13,10 +13,10 @@ index 21e4627..b33c726 100644
 +// first system part, the conversation tail and the last instruction parts,
 +// wherever they are. The first system part already caches the tools, and a
 +// part added after the instructions, such as a plugin's notice, gets none.
+ import { Api } from "./api.js"
  import { CacheHint, type CachePolicy, type CachePolicyObject, type CacheTTL } from "./schema/options.js"
  import {
-   AssistantMessage,
-@@ -127,6 +134,34 @@ const markSystemBoundaries = (system: LLMRequest["system"], hint: CacheHint, bud
+@@ -102,6 +109,34 @@ const markSystemBoundaries = (system: LLMRequest["system"], hint: CacheHint, bud
    return changed ? next : system
  }
  
@@ -51,7 +51,7 @@ index 21e4627..b33c726 100644
  const lastIndexOfRole = (messages: ReadonlyArray<Message>, role: Message["role"]): number =>
    messages.findLastIndex((m) => m.role === role)
  
-@@ -219,10 +254,20 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
+@@ -194,10 +229,22 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
    if (!policy.tools && !policy.system && !policy.messages) return request
  
    const hint = makeHint(requestTTL(request))
@@ -63,7 +63,9 @@ index 21e4627..b33c726 100644
 +  // SOLUCODE: the instruction parts are marked after the conversation tail, so the tail keeps its breakpoint. With
 +  // manual hints, or fewer than two instruction parts, the placement stays as it was.
 +  const instructed = instructionParts(request.system)
-+  const layered = policy === AUTO && manual === 0 && instructed.length > 1
++  // The automatic placement, also when a `{ ttl }` policy rebuilt it as a new object.
++  const automatic = policy.tools === AUTO.tools && policy.system === AUTO.system && policy.messages === AUTO.messages
++  const layered = automatic && manual === 0 && instructed.length > 1
 +  const tools = policy.tools && !layered ? markLastTool(request.tools, hint, budget) : request.tools
 +  const boundaries = !policy.system
 +    ? request.system
@@ -76,10 +78,10 @@ index 21e4627..b33c726 100644
    if (tools === request.tools && system === request.system && messages === request.messages) return request
    return { ...request, tools, system, messages }
 diff --git a/packages/ai/test/cache-policy.test.ts b/packages/ai/test/cache-policy.test.ts
-index f7f85a6..d8acc0a 100644
+index d598374..aea78f6 100644
 --- a/packages/ai/test/cache-policy.test.ts
 +++ b/packages/ai/test/cache-policy.test.ts
-@@ -97,6 +97,37 @@ describe("applyCachePolicy", () => {
+@@ -104,6 +104,37 @@ describe("applyCachePolicy", () => {
      }),
    )
  
@@ -294,7 +296,7 @@ index 962aab7..06001ba 100644
  export function join(rendered: ReadonlyArray<Rendered>) {
    return render(rendered.map((part) => part.text))
 diff --git a/packages/core/src/machine/instructions.ts b/packages/core/src/machine/instructions.ts
-index 9166ced..b196043 100644
+index d31ba30..9c87bb1 100644
 --- a/packages/core/src/machine/instructions.ts
 +++ b/packages/core/src/machine/instructions.ts
 @@ -89,6 +89,8 @@ const layer = Layer.effect(
@@ -320,7 +322,7 @@ index 0c5733c..5228e7b 100644
              render: {
                initial: render,
 diff --git a/packages/core/src/session/context.ts b/packages/core/src/session/context.ts
-index cbc0bd6..e86a9ed 100644
+index 27fd0e9..5804e16 100644
 --- a/packages/core/src/session/context.ts
 +++ b/packages/core/src/session/context.ts
 @@ -3,6 +3,8 @@ export * as SessionContext from "./context.js"
@@ -332,7 +334,7 @@ index cbc0bd6..e86a9ed 100644
  import { Agent } from "../agent.js"
  import type { SessionRequestKind } from "@opencode/plugin/effect/session"
  import { CodeModeAgents } from "../codemode/agents.js"
-@@ -194,12 +196,13 @@ const layer = Layer.effect(
+@@ -199,12 +201,13 @@ const layer = Layer.effect(
          tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
        })
        const cwd = yield* sessionCwd.current(session.id)
@@ -348,7 +350,7 @@ index cbc0bd6..e86a9ed 100644
            references: referenceInstructions.load(),
            mcp: mcpInstructions.load(tools),
            machines: machineInstructions.load(),
-@@ -210,26 +213,15 @@ const layer = Layer.effect(
+@@ -215,26 +218,15 @@ const layer = Layer.effect(
        return {
          session,
          agent: { ...agent, info: agent.info },
@@ -381,7 +383,7 @@ index cbc0bd6..e86a9ed 100644
          tools,
        }
      })
-@@ -256,6 +248,45 @@ const layer = Layer.effect(
+@@ -261,6 +253,45 @@ const layer = Layer.effect(
    }),
  )
  
@@ -428,13 +430,13 @@ index cbc0bd6..e86a9ed 100644
  const MINIMAL_REASONING_VARIANTS = ["none", "minimal", "low"].map((id) => Model.VariantID.make(id))
  
 diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
-index d7c0875..0c4b56b 100644
+index fc10588..0dac729 100644
 --- a/packages/core/src/session/model-request.ts
 +++ b/packages/core/src/session/model-request.ts
 @@ -113,6 +113,13 @@ export const baseTranscript = (input: {
    readonly messages: ReadonlyArray<SessionMessage.Info>
  }) => {
-   const providerMetadataKey = input.model.model.route.providerMetadataKey ?? input.model.model.provider
+   const providerMetadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
 +  // SOLUCODE: the person's instructions and the project's go in separate parts, each with its own cache breakpoint, so
 +  // a provider can reuse the base prompt and the person's part in another project. The project's part comes last.
 +  const scoped = Instructions.byScope(input.initial)
@@ -548,10 +550,10 @@ index 0743670..909cd91 100644
          })
        }),
 diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
-index 0f3c7f6..c6858d8 100644
+index e6ec584..0252700 100644
 --- a/packages/core/test/session-runner.test.ts
 +++ b/packages/core/test/session-runner.test.ts
-@@ -2419,9 +2419,10 @@ describe("SessionRunnerLLM", () => {
+@@ -2449,9 +2449,10 @@ describe("SessionRunnerLLM", () => {
      })
      yield* s.runPrompt("Second")
  
@@ -564,7 +566,7 @@ index 0f3c7f6..c6858d8 100644
      ])
      expect(systemTexts(s.requests[1])).toContainEqual(expect.stringContaining("Reviewer skills"))
    })
-@@ -2442,8 +2443,9 @@ describe("SessionRunnerLLM", () => {
+@@ -2472,8 +2473,9 @@ describe("SessionRunnerLLM", () => {
      })
      yield* s.runPrompt("First")
  
@@ -577,7 +579,7 @@ index 0f3c7f6..c6858d8 100644
  
 diff --git a/packages/core/test/solucode-cache.test.ts b/packages/core/test/solucode-cache.test.ts
 new file mode 100644
-index 0000000..ea5a866
+index 0000000..13f8af9
 --- /dev/null
 +++ b/packages/core/test/solucode-cache.test.ts
 @@ -0,0 +1,218 @@
@@ -650,7 +652,7 @@ index 0000000..ea5a866
 +)
 +const temporary = os.tmpdir()
 +const model = SessionRunnerModel.resolved(
-+  AnthropicCompatible.configure({ apiKey: "test", baseURL: "https://router.test/api/v1" }).model("normal"),
++  AnthropicCompatible.anthropicCompatible({ apiKey: "test", baseURL: "https://router.test/api/v1" }).model("normal"),
 +  {
 +    capabilities: { tools: true, input: ["text"], output: ["text"] },
 +    cost: [],

@@ -1,8 +1,8 @@
 diff --git a/packages/cli/script/build.ts b/packages/cli/script/build.ts
-index d9f1df9..d3c6c67 100755
+index 6e5b639..dee4ac0 100755
 --- a/packages/cli/script/build.ts
 +++ b/packages/cli/script/build.ts
-@@ -223,7 +223,7 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
+@@ -240,7 +240,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
      },
      define: {
        OPENCODE_VERSION: `'${Script.version}'`,
@@ -12,7 +12,7 @@ index d9f1df9..d3c6c67 100755
        OPENCODE_ARTIFACT: `'cli'`,
        ...(highlights ? { OPENCODE_RELEASE_HIGHLIGHTS: JSON.stringify(highlights) } : {}),
 diff --git a/packages/cli/src/commands/commands.ts b/packages/cli/src/commands/commands.ts
-index ad1777f..dd49891 100644
+index 9d670a7..63769a0 100644
 --- a/packages/cli/src/commands/commands.ts
 +++ b/packages/cli/src/commands/commands.ts
 @@ -70,7 +70,7 @@ const LoginParams = {

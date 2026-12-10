@@ -54,10 +54,10 @@ index 0000000..fedb9cc
 +  )
 +}
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
-index 9e16d1a..821aba6 100644
+index 7588b79..b365e2c 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
-@@ -73,6 +73,7 @@ import { truncateFilePath } from "../../ui/file-path"
+@@ -79,6 +79,7 @@ import { truncateFilePath } from "../../ui/file-path"
  import { PromptMetadataRow } from "./metadata"
  import { limitLabel, useUsageLimits } from "../usage"
  import { createSuggestion, suggestionTurn } from "../../prompt/suggestion"
@@ -65,7 +65,7 @@ index 9e16d1a..821aba6 100644
  
  export type PromptProps = {
    sessionID?: string
-@@ -138,11 +139,8 @@ export function PromptInterruptStatus(props: {
+@@ -144,11 +145,8 @@ export function PromptInterruptStatus(props: {
    })
  
    return (
@@ -79,7 +79,7 @@ index 9e16d1a..821aba6 100644
      </text>
    )
  }
-@@ -213,6 +211,7 @@ export function Prompt(props: PromptProps) {
+@@ -219,6 +217,7 @@ export function Prompt(props: PromptProps) {
    const dialog = useDialog()
    const toast = useToast()
    const status = createMemo(() => data.session.status(props.sessionID ?? ""))
@@ -87,7 +87,7 @@ index 9e16d1a..821aba6 100644
    const stash = usePromptStash()
    const keymap = Keymap.use()
    const renderer = useRenderer()
-@@ -1723,7 +1722,7 @@ export function Prompt(props: PromptProps) {
+@@ -1743,7 +1742,7 @@ export function Prompt(props: PromptProps) {
    const footerInput = () => ({
      sessionID: props.sessionID,
      mode: store.mode,
@@ -96,7 +96,7 @@ index 9e16d1a..821aba6 100644
    })
  
    const placeholderText = createMemo(() => {
-@@ -2028,7 +2027,7 @@ export function Prompt(props: PromptProps) {
+@@ -2048,7 +2047,7 @@ export function Prompt(props: PromptProps) {
                <box
                  flexGrow={1}
                  flexShrink={1}
@@ -105,7 +105,7 @@ index 9e16d1a..821aba6 100644
                  onSizeChange={function (this: BoxRenderable) {
                    const width = this.width
                    queueMicrotask(() => setLocationWidth(width))
-@@ -2036,12 +2035,20 @@ export function Prompt(props: PromptProps) {
+@@ -2056,12 +2055,20 @@ export function Prompt(props: PromptProps) {
                >
                  <Switch>
                    <Match when={status() === "running"}>
@@ -338,10 +338,10 @@ index 0ede753..31d116b 100644
      </GroupAnchor>
    )
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index c674f55..0e6cc69 100644
+index a8fae70..a914edb 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
-@@ -52,6 +52,8 @@ import {
+@@ -53,6 +53,8 @@ import {
    toolDisplayMetadata,
    type ExecuteCall,
  } from "../../util/tool-display"
@@ -350,7 +350,7 @@ index c674f55..0e6cc69 100644
  import { DialogExecute } from "./dialog-execute"
  import { RetryProvider } from "../../component/retry-provider"
  import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
-@@ -1413,7 +1415,9 @@ export function Session(props: {
+@@ -1415,7 +1417,9 @@ export function Session(props: {
        },
        run: () => {
          const lastAssistantMessage = messagesBeforeRevert().findLast(
@@ -361,7 +361,7 @@ index c674f55..0e6cc69 100644
          )
          if (!lastAssistantMessage) {
            toast.show({ message: "No assistant messages found", variant: "error" })
-@@ -1739,9 +1743,7 @@ export function Session(props: {
+@@ -1741,9 +1745,7 @@ export function Session(props: {
                    onMouseOut={() => setLatestHovered(false)}
                    onMouseUp={toBottom}
                  >
@@ -372,7 +372,7 @@ index c674f55..0e6cc69 100644
                      Jump to latest ↓
                    </text>
                  </box>
-@@ -1787,12 +1789,7 @@ export function Session(props: {
+@@ -1789,12 +1791,7 @@ export function Session(props: {
                      }}
                    </Show>
                  </Match>
@@ -386,7 +386,7 @@ index c674f55..0e6cc69 100644
                    <SessionLocationMissing
                      directory={session()!.location.directory}
                      projectID={session()!.projectID}
-@@ -2829,6 +2826,9 @@ function ToolPart(props: { part: SessionMessageAssistantTool; images?: boolean }
+@@ -2834,6 +2831,9 @@ function ToolPart(props: { part: SessionMessageAssistantTool; images?: boolean }
      </Switch>
    )
    return [
@@ -396,7 +396,7 @@ index c674f55..0e6cc69 100644
      content,
      <Show when={props.images !== false}>
        <ToolImages parts={[props.part]} />
-@@ -3120,9 +3120,7 @@ function BlockTool(props: BlockToolProps) {
+@@ -3125,9 +3125,7 @@ function BlockTool(props: BlockToolProps) {
                <Show
                  when={props.spinner}
                  fallback={
@@ -407,7 +407,7 @@ index c674f55..0e6cc69 100644
                      {title()}
                    </text>
                  }
-@@ -3322,11 +3320,7 @@ function ShellDisplay(props: {
+@@ -3327,11 +3325,7 @@ function ShellDisplay(props: {
            <Show
              when={isRunning()}
              fallback={
@@ -420,7 +420,7 @@ index c674f55..0e6cc69 100644
                  {limitedInput()}
                </text>
              }
-@@ -3427,15 +3421,15 @@ function Read(props: ToolProps) {
+@@ -3432,15 +3426,15 @@ function Read(props: ToolProps) {
          Read {pathFormatter.format(stringValue(props.input.path))}
          <Show when={props.input.offset !== undefined || props.input.limit !== undefined}>
            :{finiteNumber(props.input.offset) || 1}-
@@ -440,7 +440,7 @@ index c674f55..0e6cc69 100644
            </box>
          )}
        </For>
-@@ -4007,57 +4001,7 @@ export function changeCounts(file: { additions?: number; deletions?: number }) {
+@@ -4012,57 +4006,7 @@ export function changeCounts(file: { additions?: number; deletions?: number }) {
    }
  }
  

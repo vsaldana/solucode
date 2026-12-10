@@ -207,6 +207,7 @@ message.ts
 migration.ts
 model.ts
 permission.ts
+persistent-pty-handoff.ts
 persistent-pty.ts
 plugin.ts
 project.ts
@@ -301,6 +302,7 @@ worktree.ts
 /api/experimental/automation/:automationID GET (automation.get)
 /api/experimental/automation/:automationID/pause POST (automation.pause)
 /api/experimental/automation/:automationID/resume POST (automation.resume)
+/api/experimental/automation/:automationID/run POST (automation.run)
 /api/experimental/blob GET (blob.list)
 /api/experimental/blob POST (blob.create)
 /api/experimental/blob/:blobID DELETE (blob.remove)
@@ -325,6 +327,8 @@ worktree.ts
 /api/experimental/machine POST (machine.add)
 /api/experimental/machine/:name DELETE (machine.remove)
 /api/experimental/machine/:name/update POST (machine.update)
+/api/experimental/machine/file/list GET (machine.file.list)
+/api/experimental/machine/file/ticket POST (machine.file.ticket)
 /api/experimental/mcp/:server DELETE (mcp.remove)
 /api/experimental/mcp/:server PUT (mcp.add)
 /api/experimental/mcp/:server/connect POST (mcp.connect)
@@ -463,6 +467,7 @@ worktree.ts
 /api/websearch POST (websearch.query)
 /api/websearch/provider GET (websearch.providers)
 <BROWSER_TUNNEL_PATH> GET (browser.tunnel)
+<MACHINE_FILE_READ_PATH> GET (machine.file.read)
 <MACHINE_LINK_PATH> GET (machine.link)
 <MCP_CLIENT_PATH> GET (mcp.client)
 <PAIRING_CONNECT_PATH> GET (server.connect)
@@ -546,10 +551,12 @@ worktree.ts
 20261201211559_inbox_wake_on_restart.ts
 20261202041631_blob_hash.ts
 20261202051500_blob_hash_cleanup.ts
+20261203211648_session_parent_time_updated.ts
 
 [herramientas: packages/core/src/tool/plugin]
 artifact.ts
 automation.ts
+cancel.ts
 cd.ts
 codemode-agents.md
 codemode-agents.ts
@@ -649,7 +656,6 @@ full_codemode
 google_ai_plan
 home_memory
 machines
-mcp_resilience
 mcp_skills
 media_blob
 model_speeds
@@ -684,7 +690,6 @@ OPENCODE_DISABLE_MODELS_FETCH
 OPENCODE_DISABLE_PROJECT_CONFIG
 OPENCODE_DRIVE
 OPENCODE_EDITOR_SSE_PORT
-OPENCODE_EXPERIMENTAL_PUSH_RELAYS
 OPENCODE_FAST_BOOT
 OPENCODE_FILEWATCHER_DISABLE
 OPENCODE_FLAGS
@@ -705,6 +710,7 @@ OPENCODE_PTY_BIN
 OPENCODE_PTY_HANDOFF
 OPENCODE_RELEASE_HIGHLIGHTS
 OPENCODE_REPO_CLONE_GITHUB_BASE_URL
+OPENCODE_RIPGREP_PATH
 OPENCODE_ROUTE
 OPENCODE_SERVER_PASSWORD
 OPENCODE_SESSION_ID
@@ -772,8 +778,6 @@ mcp.exa.ai
 mcp.firecrawl.dev
 models.opencode.ai
 noiseprotocol.org
-notify.dev.opencode.ai
-opencode-notify-relay.anomalyco.workers.dev
 opencode.ai
 opencode.local
 openrouter.ai

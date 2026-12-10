@@ -1,5 +1,5 @@
 diff --git a/packages/cli/src/commands/commands.ts b/packages/cli/src/commands/commands.ts
-index dd49891..2831385 100644
+index 63769a0..cb37603 100644
 --- a/packages/cli/src/commands/commands.ts
 +++ b/packages/cli/src/commands/commands.ts
 @@ -121,7 +121,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
@@ -28,7 +28,7 @@ index dd49891..2831385 100644
 +      description: "Run the server behind the terminal (started by SOLUCODE itself)",
        params: {
          hostname: Flag.String("hostname").pipe(Flag.optional),
-         port: Flag.Int("port").pipe(Flag.optional),
+         port: Flag.Int("port").pipe(
 diff --git a/packages/cli/src/commands/handlers/acp.ts b/packages/cli/src/commands/handlers/acp.ts
 index d729c7c..5bd5289 100644
 --- a/packages/cli/src/commands/handlers/acp.ts
@@ -285,7 +285,7 @@ index 5e1337a..128462c 100644
        mode: input.service ? "service" : input.stdio ? "stdio" : "default",
        hostname: Option.getOrUndefined(input.hostname),
 diff --git a/packages/cli/src/server-process.ts b/packages/cli/src/server-process.ts
-index e8c8c9a..1dbc045 100644
+index df38c6a..135de2d 100644
 --- a/packages/cli/src/server-process.ts
 +++ b/packages/cli/src/server-process.ts
 @@ -10,14 +10,12 @@ import { randomBytes, randomUUID } from "node:crypto"
@@ -313,7 +313,7 @@ index e8c8c9a..1dbc045 100644
        const launch = start(
          {
            app: {
-@@ -170,8 +166,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
+@@ -165,8 +161,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
                    })
                  }),
              },
@@ -323,7 +323,7 @@ index e8c8c9a..1dbc045 100644
        )
        const server = yield* launch.pipe(
          Effect.catch((error) => {
-@@ -199,23 +194,6 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
+@@ -194,23 +189,6 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
          }),
        )
        if (server === undefined) return
@@ -693,11 +693,11 @@ index 0000000..39343c9
 +  )
 +})
 diff --git a/packages/core/src/generate.ts b/packages/core/src/generate.ts
-index b5498f4..64a8a97 100644
+index bdb60cc..9f6683a 100644
 --- a/packages/core/src/generate.ts
 +++ b/packages/core/src/generate.ts
 @@ -23,7 +23,9 @@ import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
- import { RequestExecutor } from "@opencode/ai/route"
+ import { RequestExecutor } from "@opencode/ai/internal"
  import { makeLocationNode } from "@opencode/util/effect/app-node"
  import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
 +import { App } from "./app.js"
@@ -732,7 +732,7 @@ index b5498f4..64a8a97 100644
                  "x-opencode-session": input.experimental?.solucodeSuggestion.sessionID ?? SessionID.create(),
                  ...(input.experimental?.solucodeSuggestion
                    ? {
-@@ -410,5 +417,5 @@ function providerError(ref: Model.Ref, error: AIError) {
+@@ -401,5 +408,5 @@ function providerError(ref: Model.Ref, error: AIError) {
  export const node = makeLocationNode({
    service: Service,
    layer,
@@ -740,7 +740,7 @@ index b5498f4..64a8a97 100644
 +  deps: [App.node, ModelResolver.node, Model.node, aiClient, requestExecutor],
  })
 diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
-index 2dd2c8a..d7c0875 100644
+index 64ffcb8..fc10588 100644
 --- a/packages/core/src/session/model-request.ts
 +++ b/packages/core/src/session/model-request.ts
 @@ -38,6 +38,7 @@ import { App } from "../app.js"
@@ -753,7 +753,7 @@ index 2dd2c8a..d7c0875 100644
  import { SessionAffinity } from "./affinity.js"
 @@ -320,6 +321,7 @@ export const layer = Layer.effect(
        ) as GenerationOptionsFields
-       const providerOptions = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
+       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
        const affinity = SessionAffinity.get(session)
 +      const mark = yield* Effect.promise(() => SolucodeMark.headers(model.ref.providerID))
        const base = ai.request({
@@ -842,10 +842,10 @@ index 0000000..80f97f5
 +const shared = make()
 +export const headers = shared.headers
 diff --git a/packages/core/test/generate.test.ts b/packages/core/test/generate.test.ts
-index 6fe25a9..ef50869 100644
+index 9b8aeb0..c6e73f9 100644
 --- a/packages/core/test/generate.test.ts
 +++ b/packages/core/test/generate.test.ts
-@@ -16,6 +16,7 @@ import { OpenAIChat } from "@opencode/ai/protocols"
+@@ -16,6 +16,7 @@ import { OpenAIChat } from "@opencode/ai/internal/protocols"
  import { TestLLM } from "@opencode/ai/testing"
  import { AISDK } from "@opencode/core/aisdk"
  import { Credential } from "@opencode/core/credential"
@@ -853,7 +853,7 @@ index 6fe25a9..ef50869 100644
  import { Generate } from "@opencode/core/generate"
  import { Integration } from "@opencode/core/integration"
  import { IntegrationConnection } from "@opencode/core/integration/connection"
-@@ -82,7 +83,8 @@ const aisdk = Layer.mock(AISDK.Service, {
+@@ -86,7 +87,8 @@ const aisdk = Layer.mock(AISDK.Service, {
  const client = TestLLM.testLayer({ fallback: TestLLM.text("OK", "generate") })
  
  const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
@@ -863,7 +863,7 @@ index 6fe25a9..ef50869 100644
  const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, client, generateDeps))))
  const resolverIt = testEffect(resolver)
  const retryIt = testEffect(
-@@ -105,6 +107,7 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
+@@ -109,6 +111,7 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
      expect(request.maxTokens).toBe(128)
      expect(request.tools).toEqual([])
      expect(request.http?.headers).toMatchObject({
@@ -871,7 +871,7 @@ index 6fe25a9..ef50869 100644
        "x-opencode-session": "ses_suggestion",
        "x-opencode-session-id": "ses_suggestion",
        "x-solucode-purpose": "prompt-suggestion",
-@@ -292,7 +295,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
+@@ -296,7 +299,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
            }),
          ).toBe("OK")
        }
@@ -880,7 +880,7 @@ index 6fe25a9..ef50869 100644
      expect(sessions).toHaveLength(2)
      expect(sessions[0]).toStartWith("ses_")
      expect(sessions[1]).not.toBe(sessions[0])
-@@ -466,7 +469,9 @@ describe("image and decision generation", () => {
+@@ -470,7 +473,9 @@ describe("image and decision generation", () => {
    )
    const mediaIt = testEffect(
      Generate.layer.pipe(

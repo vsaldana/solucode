@@ -1,8 +1,8 @@
 diff --git a/packages/client/src/effect/api/api.ts b/packages/client/src/effect/api/api.ts
-index 47fc4d4..c7f0377 100644
+index ed0fd32..0f394d2 100644
 --- a/packages/client/src/effect/api/api.ts
 +++ b/packages/client/src/effect/api/api.ts
-@@ -1503,7 +1503,11 @@ export interface ModelApi<E = never> {
+@@ -1519,7 +1519,11 @@ export interface ModelApi<E = never> {
    readonly default: ModelDefaultOperation<E>
  }
  
@@ -16,10 +16,10 @@ index 47fc4d4..c7f0377 100644
  export type ExperimentalGenerateTextOperation<E = never> = (
    input: ExperimentalGenerateTextInput,
 diff --git a/packages/client/src/effect/generated/client.ts b/packages/client/src/effect/generated/client.ts
-index 955e12a..250082c 100644
+index c5e615f..bc849cf 100644
 --- a/packages/client/src/effect/generated/client.ts
 +++ b/packages/client/src/effect/generated/client.ts
-@@ -980,7 +980,9 @@ const adaptGroupModel = (raw: RawClient["server.model"]) => ({
+@@ -988,7 +988,9 @@ const adaptGroupModel = (raw: RawClient["server.model"]) => ({
  const EndpointExperimentalGenerateText =
    (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTextInput) =>
      preserveEffect<ExperimentalGenerateTextOutput>()(
@@ -31,10 +31,10 @@ index 955e12a..250082c 100644
          Effect.map((value) => value.data),
        ),
 diff --git a/packages/client/src/promise/generated/client.ts b/packages/client/src/promise/generated/client.ts
-index 8547838..0bc6237 100644
+index 24bfa80..1cef5f3 100644
 --- a/packages/client/src/promise/generated/client.ts
 +++ b/packages/client/src/promise/generated/client.ts
-@@ -1235,7 +1235,7 @@ export function make(options: ClientOptions) {
+@@ -1243,7 +1243,7 @@ export function make(options: ClientOptions) {
              {
                method: "POST",
                path: `/api/experimental/generate/text`,
@@ -44,10 +44,10 @@ index 8547838..0bc6237 100644
                declaredStatuses: [400, 401, 404, 422, 502, 503],
                empty: false,
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
-index e40ff88..71def0c 100644
+index da62d1f..5efbece 100644
 --- a/packages/client/src/promise/generated/types.ts
 +++ b/packages/client/src/promise/generated/types.ts
-@@ -4319,6 +4319,7 @@ export type ModelDefaultOutput = { location: LocationPublicRef; data: ModelInfo
+@@ -4338,6 +4338,7 @@ export type ModelDefaultOutput = { location: LocationPublicRef; data: ModelInfo
  export type ExperimentalGenerateTextInput = {
    readonly prompt: string
    readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
@@ -56,7 +56,7 @@ index e40ff88..71def0c 100644
  
  export type ExperimentalGenerateTextOutput = GenerateTextResponse["data"]
 diff --git a/packages/core/src/generate.ts b/packages/core/src/generate.ts
-index cc83eb6..b5498f4 100644
+index 6ca8f2d..bdb60cc 100644
 --- a/packages/core/src/generate.ts
 +++ b/packages/core/src/generate.ts
 @@ -31,6 +31,7 @@ import { ModelRetry } from "./model-retry.js"
@@ -101,7 +101,7 @@ index cc83eb6..b5498f4 100644
          )
          .pipe(
 diff --git a/packages/core/test/generate.test.ts b/packages/core/test/generate.test.ts
-index 01600b1..6fe25a9 100644
+index 2ce0709..9b8aeb0 100644
 --- a/packages/core/test/generate.test.ts
 +++ b/packages/core/test/generate.test.ts
 @@ -25,6 +25,7 @@ import { ID, Info, Model, Ref, VariantID } from "@opencode/core/model"
@@ -112,7 +112,7 @@ index 01600b1..6fe25a9 100644
  import { Npm } from "@opencode/util/npm"
  import { Effect, Exit, Fiber, Layer } from "effect"
  import { TestClock } from "effect/testing"
-@@ -88,6 +89,30 @@ const retryIt = testEffect(
+@@ -92,6 +93,30 @@ const retryIt = testEffect(
    Generate.layer.pipe(Layer.provideMerge(Layer.mergeAll(resolver, TestLLM.testLayer(), generateDeps))),
  )
  
@@ -262,10 +262,10 @@ index 642f2d1..68be504 100644
      id: "new-designs",
      title: "New designs",
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
-index 3cf427b..9e16d1a 100644
+index c733a18..7588b79 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
-@@ -72,6 +72,7 @@ import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
+@@ -78,6 +78,7 @@ import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
  import { truncateFilePath } from "../../ui/file-path"
  import { PromptMetadataRow } from "./metadata"
  import { limitLabel, useUsageLimits } from "../usage"
@@ -273,9 +273,9 @@ index 3cf427b..9e16d1a 100644
  
  export type PromptProps = {
    sessionID?: string
-@@ -365,6 +366,61 @@ export function Prompt(props: PromptProps) {
-     interrupt: 0,
-   })
+@@ -383,6 +384,61 @@ export function Prompt(props: PromptProps) {
+   )
+ 
    const history = usePromptHistory(() => ({ ...unwrap(store.prompt), mode: store.mode }))
 +  const [suggested, setSuggested] = createSignal<string>()
 +  const suggestion = createSuggestion({
@@ -335,7 +335,7 @@ index 3cf427b..9e16d1a 100644
    let disposed = false
    let pasteQueue = Promise.resolve()
  
-@@ -1671,6 +1727,7 @@ export function Prompt(props: PromptProps) {
+@@ -1691,6 +1747,7 @@ export function Prompt(props: PromptProps) {
    })
  
    const placeholderText = createMemo(() => {
@@ -343,7 +343,7 @@ index 3cf427b..9e16d1a 100644
      const value = (() => {
        if (store.mode === "shell") {
          if (!shell().length) return undefined
-@@ -1822,6 +1879,11 @@ export function Prompt(props: PromptProps) {
+@@ -1842,6 +1899,11 @@ export function Prompt(props: PromptProps) {
                  </Show>
                </box>
              </Show>

@@ -190,10 +190,10 @@ index 0000000..c875252
 +  setCurrent(undefined)
 +}
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
-index 296d166..84971d6 100644
+index b4268c0..660e60c 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
-@@ -73,6 +73,7 @@ import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
+@@ -79,6 +79,7 @@ import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
  import { truncateFilePath } from "../../ui/file-path"
  import { PromptMetadataRow } from "./metadata"
  import { limitLabel, useUsageLimits } from "../usage"
@@ -201,7 +201,7 @@ index 296d166..84971d6 100644
  import { createSuggestion, suggestionTurn } from "../../prompt/suggestion"
  import { PromptActivity, usePromptActivity } from "./activity"
  import { HomeFolderNotice, homeFolderNotice } from "./home-folder"
-@@ -1699,6 +1700,8 @@ export function Prompt(props: PromptProps) {
+@@ -1719,6 +1720,8 @@ export function Prompt(props: PromptProps) {
        .find((item) => item.providerID === selected?.providerID && item.id === selected?.modelID)
      return model ? limitLabel(limits.usage(model), model) : undefined
    })
@@ -210,7 +210,7 @@ index 296d166..84971d6 100644
    const highlight = createMemo(() => {
      if (muted()) return theme.border.base
      if (store.mode === "shell")
-@@ -2000,6 +2003,7 @@ export function Prompt(props: PromptProps) {
+@@ -2020,6 +2023,7 @@ export function Prompt(props: PromptProps) {
                  variant={promptDisplay().variant}
                  speed={promptDisplay().speed}
                  limit={limit()}
@@ -219,7 +219,7 @@ index 296d166..84971d6 100644
                  highlight={highlight()}
                  agentAlpha={agentMetaAlpha()}
 diff --git a/packages/tui/src/component/prompt/metadata.tsx b/packages/tui/src/component/prompt/metadata.tsx
-index 7a7a479..139f151 100644
+index fb230c7..29cfd15 100644
 --- a/packages/tui/src/component/prompt/metadata.tsx
 +++ b/packages/tui/src/component/prompt/metadata.tsx
 @@ -16,6 +16,8 @@ export function PromptMetadataRow(props: {

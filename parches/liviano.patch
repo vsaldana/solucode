@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/generate.ts b/packages/core/src/generate.ts
-index 64a8a97..737e9a3 100644
+index 9f6683a..4c0f2ea 100644
 --- a/packages/core/src/generate.ts
 +++ b/packages/core/src/generate.ts
 @@ -169,7 +169,8 @@ export const layer = Layer.effect(
@@ -144,7 +144,7 @@ index dd62e55..321a423 100644
  
  const box = (lines: ReadonlyArray<string>) => ["<env>", ...lines, "</env>"].join("\n")
 diff --git a/packages/core/src/shell/result.ts b/packages/core/src/shell/result.ts
-index 5bc18ad..5bcb9f9 100644
+index fe69c95..a18d5e3 100644
 --- a/packages/core/src/shell/result.ts
 +++ b/packages/core/src/shell/result.ts
 @@ -3,6 +3,9 @@ export * as ShellResult from "./result.js"
@@ -157,7 +157,7 @@ index 5bc18ad..5bcb9f9 100644
  
  export type Result = {
    info: Shell.Info
-@@ -21,8 +24,10 @@ export const unavailable: Shell.Output = {
+@@ -24,8 +27,10 @@ export const unavailable: Shell.Output = {
  }
  
  export function output(result: Result): Output {
@@ -169,7 +169,7 @@ index 5bc18ad..5bcb9f9 100644
      truncated: result.capture?.truncated ?? false,
      ...(result.info.exit !== undefined ? { exit: result.info.exit } : {}),
      ...(result.info.signal !== undefined ? { signal: result.info.signal } : {}),
-@@ -31,6 +36,58 @@ export function output(result: Result): Output {
+@@ -34,6 +39,58 @@ export function output(result: Result): Output {
    }
  }
  
@@ -230,7 +230,7 @@ index 5bc18ad..5bcb9f9 100644
  // `notice` are its two parts, so a renderer can show the output like a finished call's, then the notice.
 diff --git a/packages/core/src/shell/windows-powershell.ts b/packages/core/src/shell/windows-powershell.ts
 new file mode 100644
-index 0000000..e31767c
+index 0000000..dde9fb1
 --- /dev/null
 +++ b/packages/core/src/shell/windows-powershell.ts
 @@ -0,0 +1,122 @@
@@ -357,10 +357,10 @@ index 0000000..e31767c
 +  return
 +}
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index 6501ce0..15b557b 100644
+index 318957d..ebbf423 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
-@@ -24,6 +24,7 @@ import { ShellPermissions } from "../../shell/permissions.js"
+@@ -27,6 +27,7 @@ import { ShellPermissions } from "../../shell/permissions.js"
  import { ShellSelect } from "../../shell/select.js"
  import { ShellResult } from "../../shell/result.js"
  import { ShellSearch } from "../../shell/search.js"
@@ -368,7 +368,7 @@ index 6501ce0..15b557b 100644
  import { toolFailure } from "../runtime.js"
  
  export const name = "shell"
-@@ -47,6 +48,8 @@ const description = (shell?: string, codeMode = false) =>
+@@ -50,6 +51,8 @@ const description = (shell?: string, codeMode = false) =>
    [
      "Execute a shell command and return its output.",
      ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
@@ -377,18 +377,18 @@ index 6501ce0..15b557b 100644
      "Quote file paths containing spaces or special characters.",
      "Prefer dedicated tools over shell commands when possible.",
      "When output is large, the full result is saved to a file and a truncated preview is returned.",
-@@ -474,6 +477,9 @@ export const Plugin = {
-           input: Input,
-           output: StructuredOutput,
-           execute: (input, context) => {
-+            // SOLUCODE: Windows PowerShell 5.1 does not parse && or ||. Refused before asking permission or starting it.
-+            const refused = WindowsPowerShell.rejection(input.command, runSync(compatibleShell))
-+            if (refused) return Effect.fail(new ToolFailure({ message: refused }))
-             // Code Mode input has no timeout or background parameter.
-             const background = "background" in input && input.background === true
-             // A background command's timeout stops it. A Code Mode command has no timeout and runs until it exits: only
+@@ -497,6 +500,9 @@ export const Plugin = {
+ 
+     // Spawns the command: everything decided once for the call is in the data it returns.
+     const start = (input: typeof Input.Type | typeof CodeModeInput.Type, context: Tool.Context) => {
++      // SOLUCODE: Windows PowerShell 5.1 does not parse && or ||. Refused before asking permission or starting it.
++      const refused = WindowsPowerShell.rejection(input.command, runSync(compatibleShell))
++      if (refused) return Effect.fail(new ToolFailure({ message: refused }))
+       // Code Mode input has no timeout or background parameter.
+       const background = "background" in input && input.background === true
+       // A background command's timeout stops it. A Code Mode command has no timeout and runs until it exits: only
 diff --git a/packages/core/test/config/provider.test.ts b/packages/core/test/config/provider.test.ts
-index 9dcbbe5..b3cd55e 100644
+index 92f532c..a819ab3 100644
 --- a/packages/core/test/config/provider.test.ts
 +++ b/packages/core/test/config/provider.test.ts
 @@ -2,6 +2,8 @@ import { describe, expect } from "bun:test"
@@ -400,7 +400,7 @@ index 9dcbbe5..b3cd55e 100644
  import { Config } from "@opencode/core/config"
  import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
  import { ConfigNormalize } from "@opencode/core/config/normalize"
-@@ -198,6 +200,53 @@ describe("ConfigProviderPlugin.Plugin", () => {
+@@ -198,6 +200,56 @@ describe("ConfigProviderPlugin.Plugin", () => {
      }),
    )
  
@@ -423,14 +423,16 @@ index 9dcbbe5..b3cd55e 100644
 +          }),
 +        }),
 +      ])
-+      const turn = (model: Model.Info) =>
++      const turn = (model: Model.Info, encrypted: string | null = "") =>
 +        Effect.gen(function* () {
 +          const prepared = yield* compileRequest(
 +            ai.request({
 +              model: yield* ModelResolver.fromCatalogModel(model),
 +              messages: [
 +                Message.user("Piensa un número y luego lista la carpeta."),
-+                Message.assistant([{ type: "reasoning", text: "Elijo el 7342.", encrypted: "" }]),
++                Message.assistant([
++                  { type: "reasoning", text: "Elijo el 7342.", ...(encrypted === null ? {} : { encrypted }) },
++                ]),
 +                Message.user("¿Qué número pensaste?"),
 +              ],
 +              cache: "none",
@@ -445,9 +447,10 @@ index 9dcbbe5..b3cd55e 100644
 +        role: "assistant",
 +        content: [{ type: "thinking", thinking: "Elijo el 7342.", signature: "" }],
 +      })
-+      // Without the setting the unsigned reasoning is dropped, as before.
++      // After a switch from the light model the session sends its reasoning with no signature at all. Without the
++      // setting Anthropic gets none of it, as before: it rejects reasoning without a signature.
 +      const normal = required(yield* models.get(Provider.ID.make("router"), Model.ID.make("normal")))
-+      expect((yield* turn(normal)).map((message) => message.role)).toEqual(["user", "user"])
++      expect((yield* turn(normal, null)).map((message) => message.role)).toEqual(["user", "user"])
 +    }),
 +  )
 +
@@ -455,7 +458,7 @@ index 9dcbbe5..b3cd55e 100644
      Effect.gen(function* () {
        const providers = yield* Provider.Service
 diff --git a/packages/core/test/generate.test.ts b/packages/core/test/generate.test.ts
-index ef50869..f0a5969 100644
+index c6e73f9..b4448de 100644
 --- a/packages/core/test/generate.test.ts
 +++ b/packages/core/test/generate.test.ts
 @@ -6,6 +6,7 @@ import {
@@ -466,7 +469,7 @@ index ef50869..f0a5969 100644
    ProviderInternalError,
    QuotaExceededError,
    RateLimitError,
-@@ -104,7 +105,8 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
+@@ -108,7 +109,8 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
        }),
      ).toBe("Prueba el caso vacío.")
      const [request] = yield* llm.requests()
@@ -476,7 +479,7 @@ index ef50869..f0a5969 100644
      expect(request.tools).toEqual([])
      expect(request.http?.headers).toMatchObject({
        "User-Agent": "opencode/latest/2.4.2-solucode.11/cli",
-@@ -116,6 +118,32 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
+@@ -120,6 +122,32 @@ retryIt.effect("SOLUCODE suggestions are bounded, tool-free and attributed to th
    }),
  )
  
@@ -534,7 +537,7 @@ index 005abe4..a84a750 100644
          ].join("\n"),
 diff --git a/packages/core/test/solucode-liviano.test.ts b/packages/core/test/solucode-liviano.test.ts
 new file mode 100644
-index 0000000..68aeee7
+index 0000000..03518c7
 --- /dev/null
 +++ b/packages/core/test/solucode-liviano.test.ts
 @@ -0,0 +1,179 @@
@@ -718,10 +721,10 @@ index 0000000..68aeee7
 +  })
 +})
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index 68da04b..2da7c52 100644
+index bc5a688..36e2837 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
-@@ -695,6 +695,43 @@ describe("ShellTool scanner permissions", () => {
+@@ -784,6 +784,43 @@ describe("ShellTool scanner permissions", () => {
      ))
  })
  
@@ -765,7 +768,7 @@ index 68da04b..2da7c52 100644
  describe("ShellTool conditional process substitution", () => {
    const test = isWindows || !Bun.which("bash") ? permissionIt.live.skip : permissionIt.live
    test("a nested deny prevents the substitution from running", () =>
-@@ -1278,9 +1315,9 @@ describe("ShellTool", () => {
+@@ -1810,9 +1847,9 @@ describe("ShellTool", () => {
      () =>
        withTempDir((tmp) => {
          reset()
@@ -778,20 +781,72 @@ index 68da04b..2da7c52 100644
            Effect.andThen(
              Effect.sync(() => {
                expect(assertions).toHaveLength(1)
+@@ -2254,7 +2291,7 @@ describe("ShellTool", () => {
+ 
+   // SOLUCODE: starts a direct foreground call and keeps the ID of its command, which the result of a search stopped at
+   // its timeout does not name.
+-  const startForeground = (registry: Tool.Interface, input: typeof ShellTool.Input.Type, id: string) =>
++  const startForeground = (registry: Interface, input: typeof ShellTool.Input.Type, id: string) =>
+     Effect.gen(function* () {
+       const started = yield* Deferred.make<string>()
+       const fiber = yield* executeTool(registry, {
 diff --git a/packages/schema/src/model-compatibility.ts b/packages/schema/src/model-compatibility.ts
-index e55b5d2..77923c6 100644
+index 3f93af8..0d8d328 100644
 --- a/packages/schema/src/model-compatibility.ts
 +++ b/packages/schema/src/model-compatibility.ts
-@@ -40,6 +40,12 @@ export const Compatibility = Schema.Struct({
+@@ -40,7 +40,11 @@ export const Compatibility = Schema.Struct({
    streamUsage: Schema.Boolean.pipe(optional),
    /** Prompt-cache marker syntax the endpoint accepts. Overrides the route default; both send `cache_control`, and `alibaba` skips tool definitions. */
    cacheFormat: CacheFormat.pipe(optional),
+-  /** Anthropic Messages: drop prior thinking blocks without a signature instead of sending them with an empty one. Unset detects from the provider. */
 +  /**
 +   * Anthropic Messages: send prior reasoning back only when it carries a signature. Unset decides from the provider and
 +   * model. Set false for an endpoint that streams reasoning with an empty signature and needs it back to keep what the
 +   * model thought before a tool call, such as the light model through the gateway.
 +   */
-+  requireSignature: Schema.Boolean.pipe(optional),
+   requireSignature: Schema.Boolean.pipe(optional),
    /** Anthropic Messages and Bedrock Converse: supports Anthropic's thinking-prefix mismatch controls. Overrides model-ID detection. */
    supportsThinkingBlockBinding: Schema.Boolean.pipe(optional),
-   /** Anthropic Messages and OpenAI Responses: supports per-message effort updates. Overrides model-ID detection. */
+diff --git a/packages/tui/test/session-interrupt-rearm.test.tsx b/packages/tui/test/session-interrupt-rearm.test.tsx
+index 5d6e3b8..55066d7 100644
+--- a/packages/tui/test/session-interrupt-rearm.test.tsx
++++ b/packages/tui/test/session-interrupt-rearm.test.tsx
+@@ -37,11 +37,11 @@ test("an escape armed during one run does not interrupt the next run", async ()
+       }
+     },
+   })
+-  await waitForHighlightedFrame(app, (frame) => frame.includes(ask.text) && frame.includes("interrupt"))
++  await waitForHighlightedFrame(app, (frame) => frame.includes(ask.text) && frame.includes("detener"))
+ 
+   // One escape arms the interrupt, then the run ends on its own and the next one starts.
+   app.mockInput.pressEscape()
+-  await app.waitForFrame((frame) => frame.includes("again to interrupt"))
++  await app.waitForFrame((frame) => frame.includes("otra vez"))
+   app.events.emit({
+     id: "evt_1",
+     created: 1,
+@@ -49,7 +49,7 @@ test("an escape armed during one run does not interrupt the next run", async ()
+     durable: { aggregateID: session.id, seq: 1, version: 1 },
+     data: { sessionID: session.id },
+   })
+-  await app.waitForFrame((frame) => !frame.includes("again to interrupt"))
++  await app.waitForFrame((frame) => !frame.includes("otra vez"))
+   app.events.emit({
+     id: "evt_2",
+     created: 2,
+@@ -57,12 +57,12 @@ test("an escape armed during one run does not interrupt the next run", async ()
+     durable: { aggregateID: session.id, seq: 2, version: 1 },
+     data: { sessionID: session.id },
+   })
+-  await app.waitForFrame((frame) => frame.includes("esc interrupt") || frame.includes("again to interrupt"))
++  await app.waitForFrame((frame) => frame.includes("esc detener") || frame.includes("otra vez"))
+ 
+   // The new run starts unarmed: one escape only arms it, and a second one interrupts.
+-  expect(app.captureCharFrame()).not.toContain("again to interrupt")
++  expect(app.captureCharFrame()).not.toContain("otra vez")
+   app.mockInput.pressEscape()
+-  await app.waitForFrame((frame) => frame.includes("again to interrupt"))
++  await app.waitForFrame((frame) => frame.includes("otra vez"))
+   expect(interrupts).toBe(0)
+   app.mockInput.pressEscape()
+   await app.waitForFrame(() => interrupts === 1)
