@@ -347,10 +347,23 @@ index 2ca7b6a..fb230c7 100644
      ...(input.provider ? [input.provider] : []),
      ...(input.variant ? ["·", input.variant] : []),
 diff --git a/packages/tui/src/context/local.tsx b/packages/tui/src/context/local.tsx
-index 4b637ac..cc66d41 100644
+index 4b637ac..f29d419 100644
 --- a/packages/tui/src/context/local.tsx
 +++ b/packages/tui/src/context/local.tsx
-@@ -714,11 +714,28 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
+@@ -635,9 +635,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
+           return
+         }
+         state.pending = false
++        // SOLUCODE: no se espera, y un fallo no puede tumbar la terminal: al cerrar, o si el disco falla, la
++        // carpeta del estado ya no está y el error quedaba como rechazo sin manejar.
+         void writeJsonAtomic(filePath, {
+           pinned: sessionStore.pinned,
+-        })
++        }).catch(() => undefined)
+       }
+ 
+       readJson<unknown>(filePath)
+@@ -714,11 +716,28 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
  
      const session = createSession()
  
