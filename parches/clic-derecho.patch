@@ -1,0 +1,260 @@
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 66f093d..dce95bd 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -1452,10 +1452,11 @@ function App() {
+       flexDirection="column"
+       backgroundColor={theme.background.base}
+       onMouseDown={(evt) => {
+-        if (copyOnSelectEnabled()) return
+         if (evt.button !== MouseButton.RIGHT) return
+ 
+-        if (!Selection.copy(renderer, toast, clipboard)) return
++        // SOLUCODE: copia la selección o, sin selección, pega (Selection.rightClick).
++        if (Selection.rightClick(renderer, toast, clipboard, copyOnSelectEnabled()) === "paste")
++          keymap.dispatch("prompt.paste")
+         evt.preventDefault()
+         evt.stopPropagation()
+       }}
+diff --git a/packages/tui/src/ui/dialog.tsx b/packages/tui/src/ui/dialog.tsx
+index 3692af5..57c6185 100644
+--- a/packages/tui/src/ui/dialog.tsx
++++ b/packages/tui/src/ui/dialog.tsx
+@@ -19,7 +19,7 @@ import { createStore } from "solid-js/store"
+ import { useToast } from "./toast"
+ import { useClipboard } from "../context/clipboard"
+ import { useConfig, useNewDesigns } from "../config"
+-import { copy, copyOnSelectRelease } from "../util/selection"
++import { copyOnSelectRelease, pasteIntoFocusedEditor, rightClick } from "../util/selection"
+ 
+ export type DialogSize = "medium" | "large" | "xlarge"
+ 
+@@ -526,10 +526,11 @@ export function DialogProvider(props: ParentProps) {
+         position="absolute"
+         zIndex={3000}
+         onMouseDown={(evt: { button: number; preventDefault(): void; stopPropagation(): void }) => {
+-          if (copyOnSelectEnabled()) return
+           if (evt.button !== MouseButton.RIGHT) return
+ 
+-          if (!copy(renderer, toast, clipboard)) return
++          // SOLUCODE: copia la selección o, sin selección, pega en el cuadro de texto del diálogo.
++          if (rightClick(renderer, toast, clipboard, copyOnSelectEnabled()) === "paste")
++            void pasteIntoFocusedEditor(renderer, toast, clipboard)
+           evt.preventDefault()
+           evt.stopPropagation()
+         }}
+diff --git a/packages/tui/src/util/selection.ts b/packages/tui/src/util/selection.ts
+index c812e96..e0fa036 100644
+--- a/packages/tui/src/util/selection.ts
++++ b/packages/tui/src/util/selection.ts
+@@ -62,6 +62,41 @@ export function copy(renderer: Renderer, toast: Toast, clipboard: ClipboardServi
+   return true
+ }
+ 
++/**
++ * SOLUCODE: el clic derecho hace lo mismo que en la terminal de Windows. Con texto seleccionado lo copia y suelta la
++ * selección, para que el clic siguiente pegue. Sin selección, pega. Con la copia al seleccionar el texto ya se copió al
++ * soltar el mouse, así que el clic derecho siempre pega. Devuelve lo que hizo: quien llama pega con "prompt.paste".
++ */
++export function rightClick(
++  renderer: Renderer,
++  toast: Toast,
++  clipboard: ClipboardService,
++  copyOnSelect: boolean,
++): "copy" | "paste" {
++  if (copyOnSelect || !copy(renderer, toast, clipboard)) return "paste"
++  renderer.clearSelection()
++  return "copy"
++}
++
++/**
++ * SOLUCODE: pega el texto del portapapeles en el cuadro de texto que tiene el foco. Es el pegado del clic derecho dentro
++ * de un diálogo, donde el comando de pegar del prompt no está al alcance. Sin cuadro de texto o sin texto, no hace nada.
++ */
++export function pasteIntoFocusedEditor(
++  renderer: { currentFocusedEditor?: { insertText: (text: string) => void } | null },
++  toast: Toast,
++  clipboard: ClipboardService,
++): Promise<void> {
++  if (!renderer.currentFocusedEditor) return Promise.resolve()
++  return clipboard
++    .read()
++    .then((content) => {
++      if (content?.mime !== "text/plain") return
++      renderer.currentFocusedEditor?.insertText(content.data.replace(/\r\n?/g, "\n"))
++    })
++    .catch(toast.error)
++}
++
+ export function handleSelectionKey(
+   renderer: Renderer,
+   toast: Toast,
+diff --git a/packages/tui/test/solucode-clic-derecho.test.tsx b/packages/tui/test/solucode-clic-derecho.test.tsx
+new file mode 100644
+index 0000000..bbdbc80
+--- /dev/null
++++ b/packages/tui/test/solucode-clic-derecho.test.tsx
+@@ -0,0 +1,163 @@
++import { afterEach, expect, spyOn, test } from "bun:test"
++import { MouseButton } from "@opentui/core"
++import * as TuiClipboard from "../src/clipboard"
++import { takeDraft } from "../src/component/prompt/draft-stash"
++import type { ClipboardContent } from "../src/context/clipboard"
++import { pasteIntoFocusedEditor, rightClick } from "../src/util/selection"
++import { createAppFixture } from "./fixture/app"
++
++// SOLUCODE: el clic derecho hace lo mismo que en la terminal de Windows. Con texto seleccionado lo copia y suelta la
++// selección. Sin selección, pega.
++
++const toast = { show: () => {}, error: () => {} }
++
++// El portapapeles responde fuera del ciclo de dibujo: se espera por tiempo, no por cuadros.
++async function until(done: () => boolean, timeout = 5000) {
++  const start = Date.now()
++  while (!done()) {
++    if (Date.now() - start > timeout) throw new Error("no pasó lo esperado dentro del plazo")
++    await Bun.sleep(10)
++  }
++}
++
++function fake(content?: ClipboardContent) {
++  const writes: string[] = []
++  let reads = 0
++  return {
++    writes,
++    reads: () => reads,
++    service: {
++      read: async () => {
++        reads++
++        return content
++      },
++      write: async (text: string) => void writes.push(text),
++    },
++  }
++}
++
++function selection(text: string) {
++  let cleared = 0
++  return {
++    cleared: () => cleared,
++    renderer: {
++      getSelection: () =>
++        text
++          ? { getSelectedText: () => text, selectedRenderables: [], isStart: false, behavior: "cell" as const }
++          : null,
++      clearSelection: () => void cleared++,
++      currentFocusedRenderable: null,
++    },
++  }
++}
++
++test("con texto seleccionado copia y suelta la selección", () => {
++  const clipboard = fake()
++  const selected = selection("beta")
++  expect(rightClick(selected.renderer, toast, clipboard.service, false)).toBe("copy")
++  expect(clipboard.writes).toEqual(["beta"])
++  expect(selected.cleared()).toBe(1)
++})
++
++test("sin selección pega, sin copiar ni tocar la selección", () => {
++  const clipboard = fake()
++  const selected = selection("")
++  expect(rightClick(selected.renderer, toast, clipboard.service, false)).toBe("paste")
++  expect(clipboard.writes).toEqual([])
++  expect(selected.cleared()).toBe(0)
++})
++
++test("con la copia al seleccionar siempre pega: el texto ya se copió al soltar el mouse", () => {
++  const clipboard = fake()
++  const selected = selection("beta")
++  expect(rightClick(selected.renderer, toast, clipboard.service, true)).toBe("paste")
++  expect(clipboard.writes).toEqual([])
++  expect(selected.cleared()).toBe(0)
++})
++
++test("en un diálogo pega el texto en el cuadro que tiene el foco", async () => {
++  const inserted: string[] = []
++  const editor = { insertText: (text: string) => void inserted.push(text) }
++  await pasteIntoFocusedEditor(
++    { currentFocusedEditor: editor },
++    toast,
++    fake({ mime: "text/plain", data: "uno\r\ndos\rtres" }).service,
++  )
++  expect(inserted).toEqual(["uno\ndos\ntres"])
++
++  await pasteIntoFocusedEditor(
++    { currentFocusedEditor: editor },
++    toast,
++    fake({ mime: "image/png", data: "AAAA" }).service,
++  )
++  expect(inserted).toEqual(["uno\ndos\ntres"])
++
++  const unread = fake({ mime: "text/plain", data: "nadie lo recibe" })
++  await pasteIntoFocusedEditor({ currentFocusedEditor: null }, toast, unread.service)
++  expect(unread.reads()).toBe(0)
++})
++
++let restore: (() => void) | undefined
++afterEach(() => {
++  restore?.()
++  restore = undefined
++})
++
++// La aplicación entera, con un portapapeles de prueba en lugar del de Windows. La primera prueba que la abre paga la
++// carga de todos sus módulos: en un equipo ocupado pasó de los 30 segundos que tiene cada prueba, y por eso el plazo.
++const APP_TIMEOUT = 120_000
++async function app(content: ClipboardContent) {
++  const clipboard = fake(content)
++  const spy = spyOn(TuiClipboard, "createTuiClipboard").mockImplementation(() => ({
++    ...clipboard.service,
++    dispose: async () => {},
++  }))
++  restore = () => spy.mockRestore()
++  takeDraft(undefined)
++  const setup = await createAppFixture({ config: { animations: false, terminal: { copy: "manual" } } })
++  await setup.ready
++  const frame = await setup.waitForFrame((frame) => frame.includes("commands"))
++  const rows = frame.split("\n")
++  const y = rows.findIndex((row) => row.includes("commands"))
++  return {
++    setup,
++    clipboard,
++    word: { x: rows[y].indexOf("commands") + 2, y },
++    text: () => setup.renderer.currentFocusedEditor?.plainText ?? "",
++  }
++}
++
++test(
++  "en la pantalla, el clic derecho sin selección pega en el prompt",
++  async () => {
++    const { setup, clipboard, word, text } = await app({ mime: "text/plain", data: "pegado con el mouse" })
++    await using _ = setup
++    await setup.mockMouse.click(word.x, word.y, MouseButton.RIGHT)
++    await until(() => text() === "pegado con el mouse")
++    expect(clipboard.writes).toEqual([])
++  },
++  APP_TIMEOUT,
++)
++
++test(
++  "en la pantalla, el clic derecho copia la palabra seleccionada y el siguiente pega",
++  async () => {
++    const { setup, clipboard, word, text } = await app({ mime: "text/plain", data: "despues" })
++    await using _ = setup
++    await setup.mockMouse.click(word.x, word.y)
++    await setup.mockMouse.click(word.x, word.y)
++    await until(() => setup.renderer.getSelection()?.getSelectedText() === "commands")
++
++    await setup.mockMouse.click(word.x, word.y, MouseButton.RIGHT)
++    await until(() => clipboard.writes.length === 1)
++    expect(clipboard.writes).toEqual(["commands"])
++    expect(setup.renderer.getSelection()?.getSelectedText() ?? "").toBe("")
++    expect(text()).toBe("")
++    expect(clipboard.reads()).toBe(0)
++
++    await setup.mockMouse.click(word.x, word.y, MouseButton.RIGHT)
++    await until(() => text() === "despues")
++    expect(clipboard.writes).toEqual(["commands"])
++  },
++  APP_TIMEOUT,
++)
